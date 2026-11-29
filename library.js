@@ -1,322 +1,666 @@
 
 (() => {
-  const BUCKET = "jambare-library";
-  const client = () => window.supabaseClient;
+  "use strict";
 
-  function getContent() {
+  const BUCKET = "jambare-library";
+
+  const categories = [
+    ["instruction-formation", "Instruction et formation"],
+    ["reglementation", "Réglementation militaire"],
+    ["organisation-commandement", "Organisation et commandement"],
+    ["topographie", "Topographie et cartographie"],
+    ["sante-secourisme", "Santé et secourisme"],
+    ["transmissions-technologies", "Transmissions et technologies"],
+    ["archives", "Archives et documents de référence"],
+    ["images-illustrations", "Images et illustrations"],
+    ["armement", "Armement"]
+  ];
+
+  const adminRoles = ["owner", "admin"];
+
+  const types = {
+    webp: "image/webp",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    txt: "text/plain"
+  };
+
+  const db = () => window.supabaseClient;
+  const storage = () => db().storage.from(BUCKET);
+
+  const ext = name => name.split(".").pop().toLowerCase();
+
+  const isImage = name =>
+    ["webp", "png", "jpg", "jpeg"].includes(ext(name));
+
+  let generation = 0;
+  let viewerUrl = null;
+
+  function el(tag, text) {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function button(text, action) {
+    const b = el("button", text);
+    b.type = "button";
+    b.style.margin = "6px 6px 6px 0";
+    b.onclick = action;
+    return b;
+  }
+
+  function clearViewer() {
+    if (viewerUrl) {
+      URL.revokeObjectURL(viewerUrl);
+      viewerUrl = null;
+    }
+  }
+
+  function getArea() {
     let area = document.getElementById("spaceContent");
 
     if (!area) {
       const modules = document.getElementById("modules");
-      if (!modules) return null;
+      if (!modules) throw new Error("Espace introuvable.");
 
-      area = document.createElement("section");
+      area = el("section");
       area.id = "spaceContent";
-      area.style.cssText =
-        "background:white;padding:18px;margin-top:18px;border-radius:14px;";
-      modules.appendChild(area);
+      modules.append(area);
     }
 
+    area.style.cssText =
+      "background:white;color:#222;padding:18px;margin-top:18px;border-radius:14px;";
+
+    area.hidden = false;
     return area;
   }
 
-  function button(label, action) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.style.margin = "6px 6px 6px 0";
-    b.addEventListener("click", action);
-    return b;
+  async function authorize(admin = false) {
+    const { data, error } = await db().auth.getUser();
+
+    if (error || !data?.user) {
+      throw new Error("Connexion requise.");
+    }
+
+    const { data: profile, error: profileError } =
+      await db()
+        .from("profiles")
+        .select("role")
+        .eq("id", data.user.id)
+        .maybeSingle();
+
+    if (profileError || !profile || !profile.role) {
+      throw new Error("Profil non autorisé.");
+    }
+
+    if (admin && !adminRoles.includes(profile.role)) {
+      throw new Error("Accès administrateur requis.");
+    }
+
+    return profile.role;
   }
 
-  function message(area, text) {
-    area.replaceChildren();
-    const p = document.createElement("p");
-    p.textContent = text;
-    area.appendChild(p);
-    area.hidden = false;
-  }
+  async function listFiles(prefix) {
+    const files = [];
+    let offset = 0;
 
-  async function getSignedUrl(db, name) {
-    const { data, error } = await db.storage
-      .from(BUCKET)
-      .createSignedUrl(name, 300);
-
-    if (error) throw error;
-    return data.signedUrl;
-  }
-
-  async function openDocument(db, name) {
-    const area = document.getElementById("spaceContent");
-    if (!area) return;
-
-    try {
-      area.replaceChildren();
-
-      const heading = document.createElement("h2");
-      heading.textContent = "📖 Consultation : " + name;
-
-      const close = button("← Fermer le document", () => {
-        area.replaceChildren();
-        openLibrary();
+    for (;;) {
+      const { data, error } = await storage().list(prefix, {
+        limit: 100,
+        offset,
+        sortBy: {
+          column: "name",
+          order: "asc"
+        }
       });
 
-      const status = document.createElement("p");
-      status.textContent = "Chargement du document...";
+      if (error) throw error;
 
-      const viewer = document.createElement("iframe");
-      viewer.title = "Lecteur de document JAMBARE";
-      viewer.style.cssText =
-        "width:100%;height:75vh;border:1px solid #ddd;border-radius:10px;background:white;";
-
-      area.append(heading, close, status, viewer);
-      area.hidden = false;
-
-      const url = await getSignedUrl(db, name);
-
-      viewer.src = url + "#toolbar=1&navpanes=1&scrollbar=1";
-
-      status.textContent = "Document prêt à consulter.";
-
-    } catch (error) {
-      message(
-        area,
-        "Impossible d'afficher le document : " + error.message
+      files.push(
+        ...(data || [])
+          .filter(file => file.id)
+          .map(file => ({
+            ...file,
+            path: prefix
+              ? prefix + "/" + file.name
+              : file.name
+          }))
       );
+
+      if (!data || data.length < 100) return files;
+
+      offset += data.length;
     }
   }
 
-  async function openLibrary() {
-    const db = client();
-    const area = getContent();
+  function displayName(name) {
+    return name.replace(
+      /^(?:[0-9]{13}-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-)/i,
+      ""
+    );
+  }
 
-    if (!db || !area) return;
+  async function downloadFile(file) {
+    await authorize();
 
-    const { data: sessionData, error: sessionError } =
-      await db.auth.getSession();
+    const { data, error } =
+      await storage().download(file.path);
 
-    if (sessionError) {
-      message(area, "Erreur : " + sessionError.message);
-      return;
-    }
+    if (error) throw error;
 
-    const user = sessionData.session?.user;
+    const url = URL.createObjectURL(data);
+    const link = el("a");
 
-    if (!user) {
-      message(area, "Connecte-toi pour accéder à la bibliothèque.");
-      return;
-    }
+    link.href = url;
+    link.download = displayName(file.name);
 
-    message(area, "Chargement de la bibliothèque...");
+    document.body.append(link);
+    link.click();
+    link.remove();
 
-    const { data: profile, error: profileError } = await db
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
 
-    if (profileError || !profile) {
-      message(area, "Impossible de vérifier ton profil.");
-      return;
-    }
+  async function openFile(file, back) {
+    const token = ++generation;
 
-    const isAdmin = ["owner", "admin"].includes(profile.role);
+    clearViewer();
 
-    area.replaceChildren();
+    const area = getArea();
+    const status = el("p", "Chargement du cours...");
 
-    const heading = document.createElement("h2");
-    heading.textContent = "📚 Bibliothèque JAMBARE";
+    area.replaceChildren(
+      el("h2", displayName(file.name)),
+      button("← Retour à la bibliothèque", back),
+      status
+    );
 
-    const back = button("← Retour aux espaces", () => {
-      area.hidden = true;
-    });
+    try {
+      await authorize();
 
-    area.append(heading, back);
+      const extension = ext(file.name);
 
-    if (isAdmin) {
-      const uploadTitle = document.createElement("h3");
-      uploadTitle.textContent = "Ajouter un document";
+      if (
+        !isImage(file.name) &&
+        extension !== "pdf" &&
+        extension !== "txt"
+      ) {
+        status.textContent =
+          "Ce format nécessite un téléchargement.";
 
-      const fileInput = document.createElement("input");
-      fileInput.type = "file";
-      fileInput.accept =
-        ".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt";
+        area.append(
+          button("Télécharger", () =>
+            downloadFile(file).catch(e => alert(e.message))
+          )
+        );
 
-      const uploadButton = button(
-        "Téléverser le document",
-        async () => {
-          const file = fileInput.files[0];
-
-          if (!file) {
-            alert("Choisis d'abord un document.");
-            return;
-          }
-
-          uploadButton.disabled = true;
-          uploadButton.textContent = "Envoi en cours...";
-
-          try {
-            const safeName = file.name.replace(
-              /[^a-zA-Z0-9._-]/g,
-              "_"
-            );
-
-            const path = Date.now() + "-" + safeName;
-
-            const { error } = await db.storage
-              .from(BUCKET)
-              .upload(path, file, { upsert: false });
-
-            if (error) throw error;
-
-            alert("Document ajouté avec succès.");
-            fileInput.value = "";
-            await loadFiles();
-
-          } catch (error) {
-            alert("Erreur : " + error.message);
-          } finally {
-            uploadButton.disabled = false;
-            uploadButton.textContent = "Téléverser le document";
-          }
-        }
-      );
-
-      area.append(uploadTitle, fileInput, uploadButton);
-    }
-
-    const listTitle = document.createElement("h3");
-    listTitle.textContent = "Documents disponibles";
-
-    const fileList = document.createElement("div");
-
-    area.append(listTitle, fileList);
-
-    async function loadFiles() {
-      fileList.textContent = "Chargement des documents...";
-
-      const { data: files, error } = await db.storage
-        .from(BUCKET)
-        .list("", {
-          limit: 100,
-          sortBy: { column: "name", order: "asc" }
-        });
-
-      fileList.replaceChildren();
-
-      if (error) {
-        fileList.textContent = "Erreur : " + error.message;
         return;
       }
 
-      const documents = (files || []).filter(file => file.id);
+      const { data, error } =
+        await storage().download(file.path);
 
-      if (documents.length === 0) {
-        fileList.textContent =
-          "Aucun document disponible pour le moment.";
-      }
+      if (error) throw error;
 
-      documents.forEach(file => {
-        const card = document.createElement("article");
+      if (
+        token !== generation ||
+        !status.isConnected
+      ) return;
 
-        card.style.cssText =
-          "border:1px solid #ddd;border-radius:10px;padding:14px;margin:12px 0;";
+      if (extension === "txt") {
+        const content = await data.text();
 
-        const name = document.createElement("p");
-        name.textContent = "📄 " + file.name;
+        if (token !== generation) return;
 
-        // CONSULTER DIRECTEMENT SUR JAMBARE
-        const consult = button("Consulter", () => {
-          openDocument(db, file.name);
-        });
+        const text = el("pre", content);
+        text.style.whiteSpace = "pre-wrap";
 
-        // TÉLÉCHARGER SUR LE TÉLÉPHONE
-        const download = button("Télécharger", async () => {
-          download.disabled = true;
-          download.textContent = "Téléchargement...";
+        area.append(text);
 
-          try {
-            const { data: blob, error } = await db.storage
-              .from(BUCKET)
-              .download(file.name);
+      } else {
+        viewerUrl = URL.createObjectURL(
+          new Blob([data], {
+            type: types[extension]
+          })
+        );
 
-            if (error) throw error;
+        if (isImage(file.name)) {
+          const frame = el("div");
 
-            const objectUrl = URL.createObjectURL(blob);
-            const link = document.createElement("a");
+          frame.style.cssText =
+            "overflow:auto;max-height:85vh;background:white;";
 
-            link.href = objectUrl;
-            link.download = file.name;
-            link.style.display = "none";
+          const img = el("img");
 
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
+          img.src = viewerUrl;
+          img.alt = displayName(file.name);
+          img.style.cssText =
+            "display:block;width:100%;height:auto;";
 
-            setTimeout(() => {
-              URL.revokeObjectURL(objectUrl);
-            }, 120000);
+          frame.append(img);
 
-          } catch (error) {
-            alert("Échec du téléchargement : " + error.message);
-          } finally {
-            download.disabled = false;
-            download.textContent = "Télécharger";
+          let zoom = 100;
+
+          function resize(value) {
+            zoom = Math.max(50, Math.min(300, value));
+            img.style.width = zoom + "%";
+            img.style.maxWidth = "none";
           }
-        });
 
-        card.append(name, consult, download);
-
-        if (isAdmin) {
-          const remove = button(
-            "Supprimer du serveur",
-            async () => {
-              if (!confirm(
-                "Supprimer définitivement ce document de la bibliothèque ?"
-              )) return;
-
-              const { error } = await db.storage
-                .from(BUCKET)
-                .remove([file.name]);
-
-              if (error) {
-                alert("Suppression impossible : " + error.message);
+          area.append(
+            button("Zoom −", () => resize(zoom - 25)),
+            button("Zoom +", () => resize(zoom + 25)),
+            button("Plein écran", () => {
+              if (frame.requestFullscreen) {
+                frame.requestFullscreen().catch(() =>
+                  alert("Plein écran indisponible.")
+                );
               } else {
-                await loadFiles();
+                alert("Plein écran indisponible.");
               }
-            }
+            }),
+            frame
           );
 
-          card.appendChild(remove);
-        }
+        } else {
+          const viewer = el("iframe");
 
-        fileList.appendChild(card);
-      });
+          viewer.title = "Lecteur PDF JAMBARE";
+          viewer.src = viewerUrl;
+
+          viewer.style.cssText =
+            "width:100%;height:75vh;border:0;";
+
+          area.append(viewer);
+        }
+      }
+
+      status.textContent = "Cours prêt à consulter.";
+
+      area.append(
+        button("Télécharger", () =>
+          downloadFile(file).catch(e => alert(e.message))
+        )
+      );
+
+    } catch (error) {
+      status.textContent = "Erreur : " + error.message;
+    }
+  }
+
+  async function validateFile(file) {
+    const extension = ext(file.name);
+
+    if (
+      !types[extension] ||
+      file.size === 0 ||
+      file.size > 25 * 1024 * 1024
+    ) {
+      throw new Error(
+        "Format non accepté ou taille supérieure à 25 Mo."
+      );
     }
 
-    await loadFiles();
-    area.hidden = false;
+    if (isImage(file.name)) {
+      const bytes = new Uint8Array(
+        await file.slice(0, 12).arrayBuffer()
+      );
+
+      let valid = false;
+
+      if (extension === "png") {
+        valid = [137,80,78,71,13,10,26,10]
+          .every((v, i) => bytes[i] === v);
+
+      } else if (extension === "webp") {
+        valid =
+          String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
+          String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+
+      } else {
+        valid = bytes[0] === 255 && bytes[1] === 216 &&
+          bytes[2] === 255;
+      }
+
+      if (!valid) {
+        throw new Error("Fichier image invalide.");
+      }
+    }
+
+    return types[extension];
+  }
+
+  async function openLibrary(selected = "") {
+    const token = ++generation;
+
+    clearViewer();
+
+    const area = getArea();
+
+    area.replaceChildren(
+      el("p", "Chargement de la bibliothèque...")
+    );
+
+    try {
+      const role = await authorize();
+
+      if (token !== generation) return;
+
+      const isAdmin = adminRoles.includes(role);
+
+      area.replaceChildren(
+        el("h2", "📚 Bibliothèque JAMBARE"),
+        button("← Retour aux espaces", () => {
+          generation++;
+          clearViewer();
+          area.hidden = true;
+        })
+      );
+
+      const select = el("select");
+      select.setAttribute("aria-label", "Catégorie");
+
+      select.style.cssText =
+        "width:100%;padding:12px;margin:10px 0;";
+
+      const allCategories = [
+        ["", "Anciens documents non classés"],
+        ...categories
+      ];
+
+      for (const [id, label] of allCategories) {
+        const option = el("option", label);
+        option.value = id;
+        select.append(option);
+      }
+
+      select.value = selected;
+
+      select.onchange = () =>
+        openLibrary(select.value);
+
+      area.append(
+        el("h3", "Catégories pédagogiques"),
+        select
+      );
+
+      const navigation = el("div");
+
+      navigation.style.cssText =
+        "display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;";
+
+      for (const [id, label] of categories) {
+        const b = button(label, () => openLibrary(id));
+
+        b.style.cssText =
+          "background:#284b35;color:white;padding:14px;border:0;border-radius:10px;";
+
+        navigation.append(b);
+      }
+
+      area.append(navigation);
+
+      const status = el("p");
+      const search = el("input");
+      const results = el("div");
+
+      search.type = "search";
+      search.placeholder = "Rechercher un cours...";
+      search.setAttribute("aria-label", "Rechercher un cours");
+
+      search.style.cssText =
+        "width:100%;padding:12px;margin:10px 0;";
+
+      if (isAdmin) {
+        const input = el("input");
+
+        input.type = "file";
+        input.multiple = true;
+
+        input.accept = Object.keys(types)
+          .map(x => "." + x)
+          .join(",");
+
+        const upload = button(
+          "Importer les fichiers",
+          async () => {
+            if (!selected) {
+              status.textContent =
+                "Choisis d'abord une catégorie.";
+              return;
+            }
+
+            const files = Array.from(input.files);
+
+            if (!files.length) {
+              alert("Sélectionne les fichiers.");
+              return;
+            }
+
+            upload.disabled = true;
+            input.disabled = true;
+
+            let success = 0;
+            const failures = [];
+
+            try {
+              await authorize(true);
+
+              for (const file of files) {
+                try {
+                  const contentType =
+                    await validateFile(file);
+
+                  const safeName = file.name
+                    .normalize("NFKD")
+                    .replace(/[^a-zA-Z0-9._-]/g, "_")
+                    .slice(-150);
+
+                  const path =
+                    selected + "/" +
+                    crypto.randomUUID() + "-" +
+                    safeName;
+
+                  const { error } =
+                    await storage().upload(path, file, {
+                      upsert: false,
+                      contentType
+                    });
+
+                  if (error) throw error;
+
+                  success++;
+
+                } catch (error) {
+                  failures.push(
+                    file.name + " : " + error.message
+                  );
+                }
+
+                status.textContent =
+                  "Importation : " +
+                  success + "/" + files.length;
+              }
+
+              input.value = "";
+
+              await refresh();
+
+              status.textContent =
+                success + "/" + files.length +
+                " fichier(s) importé(s). " +
+                failures.join(" | ");
+
+            } catch (error) {
+              status.textContent = error.message;
+
+            } finally {
+              upload.disabled = false;
+              input.disabled = false;
+            }
+          }
+        );
+
+        area.append(
+          el("h3", "🔐 Espace administrateur"),
+          el("p", "Importation multiple des cours et illustrations."),
+          el("p", "25 Mo maximum par fichier."),
+          input,
+          upload
+        );
+      }
+
+      area.append(
+        status,
+        el("h3", "Cours disponibles"),
+        search,
+        results
+      );
+
+      let files = [];
+
+      function render() {
+        results.replaceChildren();
+
+        const query =
+          search.value.toLocaleLowerCase("fr");
+
+        const filtered = files.filter(file =>
+          displayName(file.name)
+            .toLocaleLowerCase("fr")
+            .includes(query)
+        );
+
+        results.append(
+          el("p", filtered.length + " fichier(s) disponible(s)")
+        );
+
+        if (!filtered.length) {
+          results.append(
+            el("p", "Aucun cours disponible dans cette catégorie.")
+          );
+        }
+
+        for (const file of filtered) {
+          const card = el("article");
+
+          card.style.cssText =
+            "border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0;overflow-wrap:anywhere;";
+
+          card.append(
+            el(
+              "h3",
+              (isImage(file.name) ? "🖼️ " : "📄 ") +
+              displayName(file.name)
+            ),
+
+            button("Consulter", () =>
+              openFile(file, () => openLibrary(selected))
+            ),
+
+            button("Télécharger", () =>
+              downloadFile(file).catch(e => alert(e.message))
+            )
+          );
+
+          if (isAdmin) {
+            card.append(
+              button("Supprimer du serveur", async () => {
+                if (!confirm(
+                  "Supprimer définitivement " +
+                  displayName(file.name) + " ?"
+                )) return;
+
+                try {
+                  await authorize(true);
+
+                  const { error } =
+                    await storage().remove([file.path]);
+
+                  if (error) throw error;
+
+                  await refresh();
+
+                } catch (error) {
+                  alert(error.message);
+                }
+              })
+            );
+          }
+
+          results.append(card);
+        }
+      }
+
+      async function refresh() {
+        results.textContent = "Chargement des cours...";
+
+        files = await listFiles(selected);
+
+        if (token === generation) render();
+      }
+
+      search.oninput = render;
+
+      await refresh();
+
+    } catch (error) {
+      if (token === generation) {
+        area.replaceChildren(
+          el("p", "Erreur : " + error.message),
+          button("Réessayer", () => openLibrary(selected))
+        );
+      }
+    }
   }
 
   function activateLibrary() {
     const modules = document.getElementById("modules");
+
     if (!modules) return;
 
     modules.addEventListener("click", event => {
       const card = event.target.closest(".module");
+
       if (!card) return;
 
       const title = card.querySelector("h3");
 
-      if (
-        !title ||
-        title.textContent.trim() !== "Bibliothèque"
-      ) return;
+      if (title?.textContent.trim() === "Bibliothèque") {
+        event.stopImmediatePropagation();
+        openLibrary();
 
-      event.stopImmediatePropagation();
-      openLibrary();
+      } else {
+        generation++;
+        clearViewer();
+      }
+
     }, true);
   }
 
   activateLibrary();
+
+  window.supabaseClient?.auth.onAuthStateChange(event => {
+    if (event === "SIGNED_OUT") {
+      generation++;
+      clearViewer();
+
+      const area = document.getElementById("spaceContent");
+
+      if (area) {
+        area.replaceChildren();
+        area.hidden = true;
+      }
+    }
+  });
+
 })();
