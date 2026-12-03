@@ -3,20 +3,23 @@
   "use strict";
 
   const BUCKET = "jambare-library";
+  const db = () => window.supabaseClient;
+  const storage = () => db().storage.from(BUCKET);
 
-  const categories = [
+  const formations = [
     ["instruction-formation", "Instruction et formation"],
     ["reglementation", "Réglementation militaire"],
     ["organisation-commandement", "Organisation et commandement"],
     ["topographie", "Topographie et cartographie"],
     ["sante-secourisme", "Santé et secourisme"],
     ["transmissions-technologies", "Transmissions et technologies"],
-    ["archives", "Archives et documents de référence"],
-    ["images-illustrations", "Images et illustrations"],
     ["armement", "Armement"]
   ];
 
-  const adminRoles = ["owner", "admin"];
+  const archives = [
+    ["archives", "Archives et documents de référence"],
+    ["", "Anciens documents non classés"]
+  ];
 
   const types = {
     webp: "image/webp",
@@ -33,9 +36,7 @@
     txt: "text/plain"
   };
 
-  const db = () => window.supabaseClient;
-  const storage = () => db().storage.from(BUCKET);
-
+  const adminRoles = ["owner", "admin"];
   const ext = name => name.split(".").pop().toLowerCase();
 
   const isImage = name =>
@@ -45,16 +46,20 @@
   let viewerUrl = null;
 
   function el(tag, text) {
-    const e = document.createElement(tag);
-    if (text !== undefined) e.textContent = text;
-    return e;
+    const node = document.createElement(tag);
+
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+
+    return node;
   }
 
-  function button(text, action) {
-    const b = el("button", text);
+  function button(label, action) {
+    const b = el("button", label);
     b.type = "button";
     b.style.margin = "6px 6px 6px 0";
-    b.onclick = action;
+    b.addEventListener("click", action);
     return b;
   }
 
@@ -70,7 +75,10 @@
 
     if (!area) {
       const modules = document.getElementById("modules");
-      if (!modules) throw new Error("Espace introuvable.");
+
+      if (!modules) {
+        throw new Error("Espace introuvable.");
+      }
 
       area = el("section");
       area.id = "spaceContent";
@@ -81,10 +89,15 @@
       "background:white;color:#222;padding:18px;margin-top:18px;border-radius:14px;";
 
     area.hidden = false;
+
     return area;
   }
 
   async function authorize(admin = false) {
+    if (!db()) {
+      throw new Error("Connexion Supabase indisponible.");
+    }
+
     const { data, error } = await db().auth.getUser();
 
     if (error || !data?.user) {
@@ -109,11 +122,18 @@
     return profile.role;
   }
 
+  function displayName(name) {
+    return name.replace(
+      /^(?:[0-9]{13}-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-)/i,
+      ""
+    );
+  }
+
   async function listFiles(prefix) {
     const files = [];
     let offset = 0;
 
-    for (;;) {
+    while (true) {
       const { data, error } = await storage().list(prefix, {
         limit: 100,
         offset,
@@ -136,17 +156,12 @@
           }))
       );
 
-      if (!data || data.length < 100) return files;
+      if (!data || data.length < 100) {
+        return files;
+      }
 
       offset += data.length;
     }
-  }
-
-  function displayName(name) {
-    return name.replace(
-      /^(?:[0-9]{13}-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-)/i,
-      ""
-    );
   }
 
   async function downloadFile(file) {
@@ -167,7 +182,9 @@
     link.click();
     link.remove();
 
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 60000);
   }
 
   async function openFile(file, back) {
@@ -176,11 +193,11 @@
     clearViewer();
 
     const area = getArea();
-    const status = el("p", "Chargement du cours...");
+    const status = el("p", "Chargement du document...");
 
     area.replaceChildren(
       el("h2", displayName(file.name)),
-      button("← Retour à la bibliothèque", back),
+      button("← Retour", back),
       status
     );
 
@@ -239,21 +256,22 @@
           frame.style.cssText =
             "overflow:auto;max-height:85vh;background:white;";
 
-          const img = el("img");
+          const image = el("img");
 
-          img.src = viewerUrl;
-          img.alt = displayName(file.name);
-          img.style.cssText =
+          image.src = viewerUrl;
+          image.alt = displayName(file.name);
+
+          image.style.cssText =
             "display:block;width:100%;height:auto;";
 
-          frame.append(img);
+          frame.append(image);
 
           let zoom = 100;
 
           function resize(value) {
             zoom = Math.max(50, Math.min(300, value));
-            img.style.width = zoom + "%";
-            img.style.maxWidth = "none";
+            image.style.width = zoom + "%";
+            image.style.maxWidth = "none";
           }
 
           area.append(
@@ -284,7 +302,7 @@
         }
       }
 
-      status.textContent = "Cours prêt à consulter.";
+      status.textContent = "Document prêt à consulter.";
 
       area.append(
         button("Télécharger", () =>
@@ -300,13 +318,16 @@
   async function validateFile(file) {
     const extension = ext(file.name);
 
+    if (!types[extension]) {
+      throw new Error("Format non accepté.");
+    }
+
     if (
-      !types[extension] ||
       file.size === 0 ||
       file.size > 25 * 1024 * 1024
     ) {
       throw new Error(
-        "Format non accepté ou taille supérieure à 25 Mo."
+        "Fichier vide ou supérieur à 25 Mo."
       );
     }
 
@@ -327,7 +348,9 @@
           String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
 
       } else {
-        valid = bytes[0] === 255 && bytes[1] === 216 &&
+        valid =
+          bytes[0] === 255 &&
+          bytes[1] === 216 &&
           bytes[2] === 255;
       }
 
@@ -339,15 +362,16 @@
     return types[extension];
   }
 
-  async function openLibrary(selected = "") {
+  async function openSpace(mode, selected) {
     const token = ++generation;
 
     clearViewer();
 
     const area = getArea();
+    const training = mode === "formation";
 
     area.replaceChildren(
-      el("p", "Chargement de la bibliothèque...")
+      el("p", "Chargement...")
     );
 
     try {
@@ -357,41 +381,82 @@
 
       const isAdmin = adminRoles.includes(role);
 
+      const categories = training
+        ? formations
+        : archives;
+
+      if (selected === undefined) {
+        selected = categories[0][0];
+      }
+
+      if (
+        !categories.some(([id]) => id === selected) &&
+        !(isAdmin && selected === "images-illustrations")
+      ) {
+        selected = categories[0][0];
+      }
+
       area.replaceChildren(
-        el("h2", "📚 Bibliothèque JAMBARE"),
+        el(
+          "h2",
+          training
+            ? "🎓 Formations JAMBARE"
+            : "📚 Bibliothèque JAMBARE"
+        ),
+
         button("← Retour aux espaces", () => {
           generation++;
           clearViewer();
           area.hidden = true;
+
+          document.getElementById("modules")
+            ?.scrollIntoView({ behavior: "smooth" });
         })
       );
 
-      const select = el("select");
-      select.setAttribute("aria-label", "Catégorie");
+      if (training) {
+        area.append(
+          el(
+            "p",
+            "Cours PDF, illustrations pédagogiques et formations interactives."
+          )
+        );
 
-      select.style.cssText =
-        "width:100%;padding:12px;margin:10px 0;";
+        area.append(
+          button("📖 Cours et leçons interactives", () => {
+            generation++;
+            clearViewer();
 
-      const allCategories = [
-        ["", "Anciens documents non classés"],
-        ...categories
-      ];
+            const card = Array.from(
+              document.querySelectorAll("#modules .module")
+            ).find(node =>
+              node.querySelector("h3")
+                ?.textContent.trim() === "Formations"
+            );
 
-      for (const [id, label] of allCategories) {
-        const option = el("option", label);
-        option.value = id;
-        select.append(option);
+            if (!card) {
+              alert("Espace Formations introuvable.");
+              return;
+            }
+
+            bypassFormation = true;
+
+            try {
+              card.click();
+            } finally {
+              bypassFormation = false;
+            }
+          })
+        );
+
+      } else {
+        area.append(
+          el(
+            "p",
+            "Archives militaires et documents de référence."
+          )
+        );
       }
-
-      select.value = selected;
-
-      select.onchange = () =>
-        openLibrary(select.value);
-
-      area.append(
-        el("h3", "Catégories pédagogiques"),
-        select
-      );
 
       const navigation = el("div");
 
@@ -399,28 +464,56 @@
         "display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;";
 
       for (const [id, label] of categories) {
-        const b = button(label, () => openLibrary(id));
+        const b = button(
+          label,
+          () => openSpace(mode, id)
+        );
 
         b.style.cssText =
-          "background:#284b35;color:white;padding:14px;border:0;border-radius:10px;";
+          "color:white;padding:14px;border:0;border-radius:10px;" +
+          (id === selected
+            ? "background:#a38640;"
+            : "background:#284b35;");
 
         navigation.append(b);
       }
 
       area.append(navigation);
 
+      if (training && isAdmin) {
+        area.append(
+          button(
+            "🔐 Anciens fichiers à reclasser",
+            () => openSpace(
+              "formation",
+              "images-illustrations"
+            )
+          )
+        );
+      }
+
+      const categoryName =
+        categories.find(([id]) => id === selected)?.[1] ||
+        "Anciens fichiers à reclasser";
+
+      area.append(
+        el("h3", categoryName)
+      );
+
       const status = el("p");
       const search = el("input");
       const results = el("div");
 
       search.type = "search";
-      search.placeholder = "Rechercher un cours...";
-      search.setAttribute("aria-label", "Rechercher un cours");
+      search.placeholder = "Rechercher un document...";
 
       search.style.cssText =
         "width:100%;padding:12px;margin:10px 0;";
 
-      if (isAdmin) {
+      if (
+        isAdmin &&
+        selected !== "images-illustrations"
+      ) {
         const input = el("input");
 
         input.type = "file";
@@ -433,12 +526,6 @@
         const upload = button(
           "Importer les fichiers",
           async () => {
-            if (!selected) {
-              status.textContent =
-                "Choisis d'abord une catégorie.";
-              return;
-            }
-
             const files = Array.from(input.files);
 
             if (!files.length) {
@@ -465,10 +552,12 @@
                     .replace(/[^a-zA-Z0-9._-]/g, "_")
                     .slice(-150);
 
-                  const path =
-                    selected + "/" +
-                    crypto.randomUUID() + "-" +
-                    safeName;
+                  const filename =
+                    crypto.randomUUID() + "-" + safeName;
+
+                  const path = selected
+                    ? selected + "/" + filename
+                    : filename;
 
                   const { error } =
                     await storage().upload(path, file, {
@@ -512,7 +601,7 @@
 
         area.append(
           el("h3", "🔐 Espace administrateur"),
-          el("p", "Importation multiple des cours et illustrations."),
+          el("p", "Importation multiple des PDF et images."),
           el("p", "25 Mo maximum par fichier."),
           input,
           upload
@@ -521,7 +610,7 @@
 
       area.append(
         status,
-        el("h3", "Cours disponibles"),
+        el("h3", "Documents disponibles"),
         search,
         results
       );
@@ -541,12 +630,15 @@
         );
 
         results.append(
-          el("p", filtered.length + " fichier(s) disponible(s)")
+          el(
+            "p",
+            filtered.length + " fichier(s) disponible(s)"
+          )
         );
 
         if (!filtered.length) {
           results.append(
-            el("p", "Aucun cours disponible dans cette catégorie.")
+            el("p", "Aucun document dans cette catégorie.")
           );
         }
 
@@ -564,7 +656,10 @@
             ),
 
             button("Consulter", () =>
-              openFile(file, () => openLibrary(selected))
+              openFile(
+                file,
+                () => openSpace(mode, selected)
+              )
             ),
 
             button("Télécharger", () =>
@@ -572,19 +667,51 @@
             )
           );
 
-          if (isAdmin) {
-            card.append(
-              button("Supprimer du serveur", async () => {
+          if (
+            isAdmin &&
+            selected === "images-illustrations"
+          ) {
+            const destination = el("select");
+
+            destination.append(
+              el("option", "Choisir une catégorie")
+            );
+
+            destination.options[0].value = "";
+
+            for (const [id, label] of formations) {
+              const option = el("option", label);
+              option.value = id;
+              destination.append(option);
+            }
+
+            const move = button(
+              "Reclasser",
+              async () => {
+                if (!destination.value) {
+                  alert("Choisis une catégorie.");
+                  return;
+                }
+
                 if (!confirm(
-                  "Supprimer définitivement " +
-                  displayName(file.name) + " ?"
+                  "Déplacer ce fichier vers la catégorie choisie ?"
                 )) return;
+
+                move.disabled = true;
 
                 try {
                   await authorize(true);
 
+                  const target =
+                    destination.value + "/" +
+                    crypto.randomUUID() + "-" +
+                    displayName(file.name);
+
                   const { error } =
-                    await storage().remove([file.path]);
+                    await storage().move(
+                      file.path,
+                      target
+                    );
 
                   if (error) throw error;
 
@@ -592,8 +719,39 @@
 
                 } catch (error) {
                   alert(error.message);
+                } finally {
+                  move.disabled = false;
                 }
-              })
+              }
+            );
+
+            card.append(destination, move);
+          }
+
+          if (isAdmin) {
+            card.append(
+              button(
+                "Supprimer du serveur",
+                async () => {
+                  if (!confirm(
+                    "Supprimer définitivement ce document ?"
+                  )) return;
+
+                  try {
+                    await authorize(true);
+
+                    const { error } =
+                      await storage().remove([file.path]);
+
+                    if (error) throw error;
+
+                    await refresh();
+
+                  } catch (error) {
+                    alert(error.message);
+                  }
+                }
+              )
             );
           }
 
@@ -602,11 +760,14 @@
       }
 
       async function refresh() {
-        results.textContent = "Chargement des cours...";
+        results.textContent =
+          "Chargement des documents...";
 
         files = await listFiles(selected);
 
-        if (token === generation) render();
+        if (token === generation) {
+          render();
+        }
       }
 
       search.oninput = render;
@@ -617,13 +778,18 @@
       if (token === generation) {
         area.replaceChildren(
           el("p", "Erreur : " + error.message),
-          button("Réessayer", () => openLibrary(selected))
+          button(
+            "Réessayer",
+            () => openSpace(mode, selected)
+          )
         );
       }
     }
   }
 
-  function activateLibrary() {
+  let bypassFormation = false;
+
+  function activate() {
     const modules = document.getElementById("modules");
 
     if (!modules) return;
@@ -633,11 +799,19 @@
 
       if (!card) return;
 
-      const title = card.querySelector("h3");
+      const name = card.querySelector("h3")
+        ?.textContent.trim();
 
-      if (title?.textContent.trim() === "Bibliothèque") {
+      if (
+        name === "Formations" &&
+        !bypassFormation
+      ) {
         event.stopImmediatePropagation();
-        openLibrary();
+        openSpace("formation");
+
+      } else if (name === "Bibliothèque") {
+        event.stopImmediatePropagation();
+        openSpace("bibliotheque");
 
       } else {
         generation++;
@@ -647,14 +821,15 @@
     }, true);
   }
 
-  activateLibrary();
+  activate();
 
   window.supabaseClient?.auth.onAuthStateChange(event => {
     if (event === "SIGNED_OUT") {
       generation++;
       clearViewer();
 
-      const area = document.getElementById("spaceContent");
+      const area =
+        document.getElementById("spaceContent");
 
       if (area) {
         area.replaceChildren();
