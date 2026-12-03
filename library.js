@@ -3,6 +3,9 @@
   "use strict";
 
   const BUCKET = "jambare-library";
+  const MAX_MB = 50;
+  const MAX_SIZE = MAX_MB * 1024 * 1024;
+
   const db = () => window.supabaseClient;
   const storage = () => db().storage.from(BUCKET);
 
@@ -37,13 +40,16 @@
   };
 
   const adminRoles = ["owner", "admin"];
-  const ext = name => name.split(".").pop().toLowerCase();
+
+  const ext = name =>
+    name.split(".").pop().toLowerCase();
 
   const isImage = name =>
     ["webp", "png", "jpg", "jpeg"].includes(ext(name));
 
   let generation = 0;
   let viewerUrl = null;
+  let bypassFormation = false;
 
   function el(tag, text) {
     const node = document.createElement(tag);
@@ -57,9 +63,12 @@
 
   function button(label, action) {
     const b = el("button", label);
+
     b.type = "button";
     b.style.margin = "6px 6px 6px 0";
+
     b.addEventListener("click", action);
+
     return b;
   }
 
@@ -82,6 +91,7 @@
 
       area = el("section");
       area.id = "spaceContent";
+
       modules.append(area);
     }
 
@@ -134,14 +144,15 @@
     let offset = 0;
 
     while (true) {
-      const { data, error } = await storage().list(prefix, {
-        limit: 100,
-        offset,
-        sortBy: {
-          column: "name",
-          order: "asc"
-        }
-      });
+      const { data, error } =
+        await storage().list(prefix, {
+          limit: 100,
+          offset,
+          sortBy: {
+            column: "name",
+            order: "asc"
+          }
+        });
 
       if (error) throw error;
 
@@ -239,6 +250,7 @@
         if (token !== generation) return;
 
         const text = el("pre", content);
+
         text.style.whiteSpace = "pre-wrap";
 
         area.append(text);
@@ -270,13 +282,20 @@
 
           function resize(value) {
             zoom = Math.max(50, Math.min(300, value));
+
             image.style.width = zoom + "%";
             image.style.maxWidth = "none";
           }
 
           area.append(
-            button("Zoom −", () => resize(zoom - 25)),
-            button("Zoom +", () => resize(zoom + 25)),
+            button("Zoom −", () =>
+              resize(zoom - 25)
+            ),
+
+            button("Zoom +", () =>
+              resize(zoom + 25)
+            ),
+
             button("Plein écran", () => {
               if (frame.requestFullscreen) {
                 frame.requestFullscreen().catch(() =>
@@ -286,6 +305,7 @@
                 alert("Plein écran indisponible.");
               }
             }),
+
             frame
           );
 
@@ -302,7 +322,8 @@
         }
       }
 
-      status.textContent = "Document prêt à consulter.";
+      status.textContent =
+        "Document prêt à consulter.";
 
       area.append(
         button("Télécharger", () =>
@@ -311,7 +332,8 @@
       );
 
     } catch (error) {
-      status.textContent = "Erreur : " + error.message;
+      status.textContent =
+        "Erreur : " + error.message;
     }
   }
 
@@ -322,12 +344,13 @@
       throw new Error("Format non accepté.");
     }
 
-    if (
-      file.size === 0 ||
-      file.size > 25 * 1024 * 1024
-    ) {
+    if (file.size === 0) {
+      throw new Error("Le fichier est vide.");
+    }
+
+    if (file.size > MAX_SIZE) {
       throw new Error(
-        "Fichier vide ou supérieur à 25 Mo."
+        "Fichier supérieur à " + MAX_MB + " Mo."
       );
     }
 
@@ -391,7 +414,8 @@
 
       if (
         !categories.some(([id]) => id === selected) &&
-        !(isAdmin && selected === "images-illustrations")
+        !(training && isAdmin &&
+          selected === "images-illustrations")
       ) {
         selected = categories[0][0];
       }
@@ -406,11 +430,15 @@
 
         button("← Retour aux espaces", () => {
           generation++;
+
           clearViewer();
+
           area.hidden = true;
 
           document.getElementById("modules")
-            ?.scrollIntoView({ behavior: "smooth" });
+            ?.scrollIntoView({
+              behavior: "smooth"
+            });
         })
       );
 
@@ -425,6 +453,7 @@
         area.append(
           button("📖 Cours et leçons interactives", () => {
             generation++;
+
             clearViewer();
 
             const card = Array.from(
@@ -505,7 +534,8 @@
       const results = el("div");
 
       search.type = "search";
-      search.placeholder = "Rechercher un document...";
+      search.placeholder =
+        "Rechercher un document...";
 
       search.style.cssText =
         "width:100%;padding:12px;margin:10px 0;";
@@ -523,6 +553,16 @@
           .map(x => "." + x)
           .join(",");
 
+        const progress = el("progress");
+
+        progress.max = 100;
+        progress.value = 0;
+
+        progress.style.cssText =
+          "width:100%;height:18px;margin:10px 0;";
+
+        progress.hidden = true;
+
         const upload = button(
           "Importer les fichiers",
           async () => {
@@ -536,7 +576,12 @@
             upload.disabled = true;
             input.disabled = true;
 
+            progress.hidden = false;
+            progress.value = 0;
+
             let success = 0;
+            let processed = 0;
+
             const failures = [];
 
             try {
@@ -546,6 +591,12 @@
                 try {
                   const contentType =
                     await validateFile(file);
+
+                  status.textContent =
+                    "Importation de " + file.name +
+                    " (" +
+                    (file.size / 1024 / 1024).toFixed(1) +
+                    " Mo)...";
 
                   const safeName = file.name
                     .normalize("NFKD")
@@ -575,9 +626,16 @@
                   );
                 }
 
+                processed++;
+
+                progress.value =
+                  Math.round(
+                    processed / files.length * 100
+                  );
+
                 status.textContent =
-                  "Importation : " +
-                  success + "/" + files.length;
+                  "Fichiers traités : " +
+                  processed + "/" + files.length;
               }
 
               input.value = "";
@@ -590,7 +648,8 @@
                 failures.join(" | ");
 
             } catch (error) {
-              status.textContent = error.message;
+              status.textContent =
+                "Erreur : " + error.message;
 
             } finally {
               upload.disabled = false;
@@ -601,10 +660,20 @@
 
         area.append(
           el("h3", "🔐 Espace administrateur"),
-          el("p", "Importation multiple des PDF et images."),
-          el("p", "25 Mo maximum par fichier."),
+
+          el(
+            "p",
+            "Importation multiple des PDF, images et documents."
+          ),
+
+          el(
+            "p",
+            MAX_MB + " Mo maximum par fichier."
+          ),
+
           input,
-          upload
+          upload,
+          progress
         );
       }
 
@@ -638,7 +707,10 @@
 
         if (!filtered.length) {
           results.append(
-            el("p", "Aucun document dans cette catégorie.")
+            el(
+              "p",
+              "Aucun document dans cette catégorie."
+            )
           );
         }
 
@@ -653,8 +725,23 @@
               "h3",
               (isImage(file.name) ? "🖼️ " : "📄 ") +
               displayName(file.name)
-            ),
+            )
+          );
 
+          const size = file.metadata?.size;
+
+          if (typeof size === "number") {
+            card.append(
+              el(
+                "p",
+                "Taille : " +
+                (size / 1024 / 1024).toFixed(2) +
+                " Mo"
+              )
+            );
+          }
+
+          card.append(
             button("Consulter", () =>
               openFile(
                 file,
@@ -681,7 +768,9 @@
 
             for (const [id, label] of formations) {
               const option = el("option", label);
+
               option.value = id;
+
               destination.append(option);
             }
 
@@ -719,6 +808,7 @@
 
                 } catch (error) {
                   alert(error.message);
+
                 } finally {
                   move.disabled = false;
                 }
@@ -741,7 +831,9 @@
                     await authorize(true);
 
                     const { error } =
-                      await storage().remove([file.path]);
+                      await storage().remove([
+                        file.path
+                      ]);
 
                     if (error) throw error;
 
@@ -778,6 +870,7 @@
       if (token === generation) {
         area.replaceChildren(
           el("p", "Erreur : " + error.message),
+
           button(
             "Réessayer",
             () => openSpace(mode, selected)
@@ -787,15 +880,15 @@
     }
   }
 
-  let bypassFormation = false;
-
   function activate() {
-    const modules = document.getElementById("modules");
+    const modules =
+      document.getElementById("modules");
 
     if (!modules) return;
 
     modules.addEventListener("click", event => {
-      const card = event.target.closest(".module");
+      const card =
+        event.target.closest(".module");
 
       if (!card) return;
 
@@ -807,14 +900,17 @@
         !bypassFormation
       ) {
         event.stopImmediatePropagation();
+
         openSpace("formation");
 
       } else if (name === "Bibliothèque") {
         event.stopImmediatePropagation();
+
         openSpace("bibliotheque");
 
       } else {
         generation++;
+
         clearViewer();
       }
 
@@ -823,19 +919,22 @@
 
   activate();
 
-  window.supabaseClient?.auth.onAuthStateChange(event => {
-    if (event === "SIGNED_OUT") {
-      generation++;
-      clearViewer();
+  window.supabaseClient?.auth.onAuthStateChange(
+    event => {
+      if (event === "SIGNED_OUT") {
+        generation++;
 
-      const area =
-        document.getElementById("spaceContent");
+        clearViewer();
 
-      if (area) {
-        area.replaceChildren();
-        area.hidden = true;
+        const area =
+          document.getElementById("spaceContent");
+
+        if (area) {
+          area.replaceChildren();
+          area.hidden = true;
+        }
       }
     }
-  });
+  );
 
 })();
