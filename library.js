@@ -2,17 +2,21 @@
 (() => {
   "use strict";
 
+  // ==========================================
+  // JAMBARE - BIBLIOTHEQUE MULTIFORMAT
+  // ==========================================
+
   const BUCKET = "jambare-library";
   const MAX_MB = 50;
   const MAX_SIZE = MAX_MB * 1024 * 1024;
 
-  const PDF_VERSION = "4.10.38";
   const PDF_BASE =
-    "https://cdn.jsdelivr.net/npm/pdfjs-dist@" +
-    PDF_VERSION;
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38";
 
   const db = () => window.supabaseClient;
-  const storage = () => db().storage.from(BUCKET);
+
+  const storage = () =>
+    db().storage.from(BUCKET);
 
   const formations = [
     ["instruction-formation", "Instruction et formation"],
@@ -30,34 +34,74 @@
   ];
 
   const types = {
-    webp: "image/webp",
-    png: "image/png",
+    pdf: "application/pdf",
+
+    doc: "application/msword",
+
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+
+    ppt: "application/vnd.ms-powerpoint",
+
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+
+    xls: "application/vnd.ms-excel",
+
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+
+    csv: "text/csv",
+
+    txt: "text/plain",
+    log: "text/plain",
+    md: "text/plain",
+    json: "application/json",
+    xml: "application/xml",
+
+    rtf: "application/rtf",
+
+    odt: "application/vnd.oasis.opendocument.text",
+
+    ods: "application/vnd.oasis.opendocument.spreadsheet",
+
+    odp: "application/vnd.oasis.opendocument.presentation",
+
     jpg: "image/jpeg",
     jpeg: "image/jpeg",
-    pdf: "application/pdf",
-    doc: "application/msword",
-    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    xls: "application/vnd.ms-excel",
-    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ppt: "application/vnd.ms-powerpoint",
-    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    txt: "text/plain"
+    png: "image/png",
+    webp: "image/webp",
+    gif: "image/gif",
+    bmp: "image/bmp"
   };
 
   const adminRoles = ["owner", "admin"];
+
+  const imageTypes = [
+    "jpg", "jpeg", "png",
+    "webp", "gif", "bmp"
+  ];
+
+  const textTypes = [
+    "txt", "log", "md",
+    "json", "xml"
+  ];
 
   const ext = name =>
     name.split(".").pop().toLowerCase();
 
   const isImage = name =>
-    ["webp", "png", "jpg", "jpeg"].includes(ext(name));
+    imageTypes.includes(ext(name));
 
   let generation = 0;
-  let viewerUrl = null;
   let pdfTask = null;
   let pdfRender = null;
   let pdfLibrary = null;
   let bypassFormation = false;
+
+  const objectUrls = new Set();
+  const loadedScripts = new Map();
+
+  // ==========================================
+  // OUTILS GENERAUX
+  // ==========================================
 
   function el(tag, text) {
     const node = document.createElement(tag);
@@ -80,45 +124,41 @@
     return b;
   }
 
+  function objectUrl(blob) {
+    const url = URL.createObjectURL(blob);
+
+    objectUrls.add(url);
+
+    return url;
+  }
+
   function clearViewer() {
     if (pdfRender) {
       try {
         pdfRender.cancel();
       } catch {}
+
       pdfRender = null;
     }
 
     if (pdfTask) {
       const task = pdfTask;
+
       pdfTask = null;
 
       Promise.resolve(task.destroy())
         .catch(() => {});
     }
 
-    if (viewerUrl) {
-      URL.revokeObjectURL(viewerUrl);
-      viewerUrl = null;
+    for (const url of objectUrls) {
+      URL.revokeObjectURL(url);
     }
+
+    objectUrls.clear();
   }
 
-  async function loadPdfLibrary() {
-    if (!pdfLibrary) {
-      pdfLibrary = import(
-        PDF_BASE + "/legacy/build/pdf.min.mjs"
-      ).then(lib => {
-        lib.GlobalWorkerOptions.workerSrc =
-          PDF_BASE +
-          "/legacy/build/pdf.worker.min.mjs";
-
-        return lib;
-      }).catch(error => {
-        pdfLibrary = null;
-        throw error;
-      });
-    }
-
-    return pdfLibrary;
+  function active(token) {
+    return token === generation;
   }
 
   function getArea() {
@@ -140,12 +180,72 @@
     }
 
     area.style.cssText =
-      "background:white;color:#222;padding:18px;" +
-      "margin-top:18px;border-radius:14px;";
+      "background:white;color:#222;" +
+      "padding:18px;margin-top:18px;" +
+      "border-radius:14px;";
 
     area.hidden = false;
 
     return area;
+  }
+
+  function displayName(name) {
+    return name.replace(
+      /^(?:[0-9]{13}-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-)/i,
+      ""
+    );
+  }
+
+  function loadScript(url, globalName) {
+    if (window[globalName]) {
+      return Promise.resolve(
+        window[globalName]
+      );
+    }
+
+    if (!loadedScripts.has(url)) {
+      const promise = new Promise(
+        (resolve, reject) => {
+          const script = el("script");
+
+          script.src = url;
+          script.async = true;
+
+          script.onload = () => {
+            if (window[globalName]) {
+              resolve(window[globalName]);
+            } else {
+              script.remove();
+
+              reject(
+                new Error(
+                  "Lecteur indisponible."
+                )
+              );
+            }
+          };
+
+          script.onerror = () => {
+            script.remove();
+
+            reject(
+              new Error(
+                "Impossible de charger le lecteur."
+              )
+            );
+          };
+
+          document.head.append(script);
+        }
+      ).catch(error => {
+        loadedScripts.delete(url);
+        throw error;
+      });
+
+      loadedScripts.set(url, promise);
+    }
+
+    return loadedScripts.get(url);
   }
 
   async function authorize(admin = false) {
@@ -159,22 +259,28 @@
       await db().auth.getUser();
 
     if (error || !data?.user) {
-      throw new Error("Connexion requise.");
+      throw new Error(
+        "Connexion requise."
+      );
     }
 
-    const { data: profile, error: profileError } =
-      await db()
-        .from("profiles")
-        .select("role")
-        .eq("id", data.user.id)
-        .maybeSingle();
+    const {
+      data: profile,
+      error: profileError
+    } = await db()
+      .from("profiles")
+      .select("role")
+      .eq("id", data.user.id)
+      .maybeSingle();
 
     if (
       profileError ||
       !profile ||
       !profile.role
     ) {
-      throw new Error("Profil non autorisé.");
+      throw new Error(
+        "Profil non autorisé."
+      );
     }
 
     if (
@@ -189,12 +295,9 @@
     return profile.role;
   }
 
-  function displayName(name) {
-    return name.replace(
-      /^(?:[0-9]{13}-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-)/i,
-      ""
-    );
-  }
+  // ==========================================
+  // STOCKAGE DES DOCUMENTS
+  // ==========================================
 
   async function listFiles(prefix) {
     const files = [];
@@ -241,6 +344,7 @@
     if (error) throw error;
 
     const url = URL.createObjectURL(data);
+
     const link = el("a");
 
     link.href = url;
@@ -255,74 +359,78 @@
     }, 60000);
   }
 
-  // LECTEUR PDF.JS INTEGRE
+  // ==========================================
+  // LECTEUR PDF
+  // ==========================================
+
+  async function loadPdf() {
+    if (!pdfLibrary) {
+      pdfLibrary = import(
+        PDF_BASE + "/legacy/build/pdf.min.mjs"
+      ).then(lib => {
+        lib.GlobalWorkerOptions.workerSrc =
+          PDF_BASE +
+          "/legacy/build/pdf.worker.min.mjs";
+
+        return lib;
+      }).catch(error => {
+        pdfLibrary = null;
+        throw error;
+      });
+    }
+
+    return pdfLibrary;
+  }
 
   async function renderPdf(
-    data,
-    area,
-    status,
-    token
+    blob, area, status, token
   ) {
     status.textContent =
-      "Initialisation du lecteur PDF...";
+      "Chargement du lecteur PDF...";
 
-    const lib = await loadPdfLibrary();
+    const lib = await loadPdf();
 
-    if (token !== generation) return;
+    if (!active(token)) return;
 
     const bytes = new Uint8Array(
-      await data.arrayBuffer()
+      await blob.arrayBuffer()
     );
 
-    if (token !== generation) return;
+    if (!active(token)) return;
 
     const task = lib.getDocument({
       data: bytes,
+      isEvalSupported: false,
       cMapUrl: PDF_BASE + "/cmaps/",
       cMapPacked: true,
       standardFontDataUrl:
-        PDF_BASE + "/standard_fonts/",
-      isEvalSupported: false
+        PDF_BASE + "/standard_fonts/"
     });
 
     pdfTask = task;
 
     const pdf = await task.promise;
 
-    if (token !== generation) return;
+    if (!active(token)) return;
 
     let pageNumber = 1;
     let zoom = 1;
     let busy = false;
 
-    const controls = el("div");
-
-    controls.style.cssText =
-      "display:flex;flex-wrap:wrap;" +
-      "align-items:center;justify-content:center;" +
-      "gap:5px;padding:10px;" +
-      "background:#284b35;border-radius:10px;" +
-      "color:white;margin:12px 0;";
-
-    const pageInfo = el("p");
-
-    pageInfo.style.cssText =
-      "width:100%;text-align:center;" +
-      "font-weight:bold;color:white;margin:5px;";
+    const info = el("p");
 
     const frame = el("div");
 
     frame.style.cssText =
-      "width:100%;overflow:auto;" +
-      "background:#e7e7e7;" +
-      "border-radius:8px;padding:6px;" +
+      "overflow:auto;width:100%;" +
+      "background:#ddd;padding:5px;" +
       "box-sizing:border-box;";
 
     const canvas = el("canvas");
 
     canvas.style.cssText =
-      "display:block;background:white;" +
-      "margin:auto;max-width:none;";
+      "display:block;margin:auto;" +
+      "background:white;max-width:none;";
 
     frame.append(canvas);
 
@@ -332,22 +440,19 @@
     pageInput.min = "1";
     pageInput.max = String(pdf.numPages);
     pageInput.value = "1";
+    pageInput.style.width = "75px";
 
     pageInput.setAttribute(
       "aria-label",
       "Numéro de page"
     );
 
-    pageInput.style.cssText =
-      "width:75px;padding:8px;" +
-      "color:#222;background:white;";
-
     const previous = button(
       "← Précédente",
       () => {
         if (!busy && pageNumber > 1) {
           pageNumber--;
-          drawPage();
+          draw();
         }
       }
     );
@@ -360,27 +465,33 @@
           pageNumber < pdf.numPages
         ) {
           pageNumber++;
-          drawPage();
+          draw();
         }
       }
     );
 
-    const zoomOut = button(
+    const minus = button(
       "Zoom −",
       () => {
         if (!busy) {
-          zoom = Math.max(0.5, zoom - 0.25);
-          drawPage();
+          zoom = Math.max(
+            0.5, zoom - 0.25
+          );
+
+          draw();
         }
       }
     );
 
-    const zoomIn = button(
+    const plus = button(
       "Zoom +",
       () => {
         if (!busy) {
-          zoom = Math.min(3, zoom + 0.25);
-          drawPage();
+          zoom = Math.min(
+            3, zoom + 0.25
+          );
+
+          draw();
         }
       }
     );
@@ -390,7 +501,7 @@
       () => {
         if (!busy) {
           zoom = 1;
-          drawPage();
+          draw();
         }
       }
     );
@@ -398,24 +509,40 @@
     const go = button(
       "Aller",
       () => {
-        const target =
-          Number(pageInput.value);
+        const n = Number(pageInput.value);
 
         if (
           !busy &&
-          Number.isInteger(target) &&
-          target >= 1 &&
-          target <= pdf.numPages
+          Number.isInteger(n) &&
+          n >= 1 &&
+          n <= pdf.numPages
         ) {
-          pageNumber = target;
-          drawPage();
+          pageNumber = n;
+          draw();
         }
       }
     );
 
-    const fullscreen = button(
-      "Plein écran",
-      () => {
+    const controls = el("div");
+
+    controls.style.cssText =
+      "padding:10px;background:#eef2ee;" +
+      "border-radius:10px;margin:12px 0;";
+
+    controls.append(
+      info,
+      previous,
+      next,
+      minus,
+      plus,
+      fit,
+      pageInput,
+      go
+    );
+
+    area.append(
+      controls,
+      button("Plein écran", () => {
         if (frame.requestFullscreen) {
           frame.requestFullscreen()
             .catch(() =>
@@ -423,74 +550,50 @@
                 "Plein écran indisponible."
               )
             );
-        } else {
-          alert(
-            "Plein écran indisponible."
-          );
         }
-      }
+      }),
+      frame
     );
 
-    const navigationButtons = [
-      previous,
-      next,
-      zoomOut,
-      zoomIn,
-      fit,
-      go
+    const buttons = [
+      previous, next,
+      minus, plus, fit, go
     ];
 
-    controls.append(
-      pageInfo,
-      previous,
-      next,
-      zoomOut,
-      zoomIn,
-      fit,
-      pageInput,
-      go,
-      fullscreen
-    );
-
-    area.append(controls, frame);
-
-    async function drawPage() {
-      if (
-        busy ||
-        token !== generation
-      ) return;
+    async function draw() {
+      if (busy || !active(token)) return;
 
       busy = true;
 
-      navigationButtons.forEach(b => {
+      buttons.forEach(b => {
         b.disabled = true;
       });
-
-      status.textContent =
-        "Chargement de la page " +
-        pageNumber + "...";
 
       let page = null;
 
       try {
+        status.textContent =
+          "Chargement de la page " +
+          pageNumber + "...";
+
         page = await pdf.getPage(pageNumber);
 
-        if (token !== generation) return;
+        if (!active(token)) return;
 
         const original =
           page.getViewport({ scale: 1 });
 
-        const availableWidth =
-          Math.max(200, frame.clientWidth - 12);
+        const width =
+          Math.max(
+            180, frame.clientWidth - 10
+          );
 
-        const scale =
-          availableWidth /
-          original.width * zoom;
+        const viewport = page.getViewport({
+          scale: width /
+            original.width * zoom
+        });
 
-        const viewport =
-          page.getViewport({ scale });
-
-        const pixelRatio = Math.min(
+        const ratio = Math.min(
           window.devicePixelRatio || 1,
           2,
           4096 / Math.max(
@@ -499,21 +602,24 @@
           ),
           Math.sqrt(
             12000000 /
-            (viewport.width * viewport.height)
+            (
+              viewport.width *
+              viewport.height
+            )
           )
         );
 
         canvas.width = Math.max(
           1,
           Math.floor(
-            viewport.width * pixelRatio
+            viewport.width * ratio
           )
         );
 
         canvas.height = Math.max(
           1,
           Math.floor(
-            viewport.height * pixelRatio
+            viewport.height * ratio
           )
         );
 
@@ -523,55 +629,45 @@
         canvas.style.height =
           viewport.height + "px";
 
-        const context =
-          canvas.getContext("2d");
+        const render = page.render({
+          canvasContext:
+            canvas.getContext("2d"),
 
-        if (!context) {
-          throw new Error(
-            "Affichage graphique indisponible."
-          );
-        }
-
-        const task = page.render({
-          canvasContext: context,
           viewport,
+
           transform: [
-            pixelRatio, 0,
-            0, pixelRatio,
-            0, 0
+            ratio, 0, 0, ratio, 0, 0
           ]
         });
 
-        pdfRender = task;
+        pdfRender = render;
 
-        await task.promise;
+        await render.promise;
 
-        if (pdfRender === task) {
+        if (pdfRender === render) {
           pdfRender = null;
         }
 
-        if (token !== generation) return;
+        if (!active(token)) return;
 
-        pageInfo.textContent =
+        info.textContent =
           "Page " + pageNumber +
           " / " + pdf.numPages +
           " — Zoom " +
-          Math.round(zoom * 100) + " %";
+          Math.round(zoom * 100) +
+          " %";
 
         pageInput.value =
           String(pageNumber);
 
         status.textContent =
-          "Document prêt à consulter.";
+          "PDF prêt à consulter.";
 
       } catch (error) {
-        if (
-          token === generation &&
-          error.name !==
-            "RenderingCancelledException"
-        ) {
+        if (active(token)) {
           status.textContent =
-            "Erreur PDF : " + error.message;
+            "Erreur PDF : " +
+            error.message;
         }
 
       } finally {
@@ -583,8 +679,8 @@
           } catch {}
         }
 
-        if (token === generation) {
-          navigationButtons.forEach(b => {
+        if (active(token)) {
+          buttons.forEach(b => {
             b.disabled = false;
           });
 
@@ -597,10 +693,829 @@
       }
     }
 
-    await drawPage();
+    await draw();
   }
 
-  // CONSULTATION DES DOCUMENTS
+  // ==========================================
+  // LECTEUR WORD DOCX
+  // ==========================================
+
+  async function renderWord(
+    blob, area, status, token
+  ) {
+    status.textContent =
+      "Chargement du lecteur Word...";
+
+    const mammoth = await loadScript(
+      "https://cdn.jsdelivr.net/npm/mammoth@1.9.0/mammoth.browser.min.js",
+      "mammoth"
+    );
+
+    const purifier = await loadScript(
+      "https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js",
+      "DOMPurify"
+    );
+
+    if (!active(token)) return;
+
+    const result = await mammoth.convertToHtml(
+      {
+        arrayBuffer:
+          await blob.arrayBuffer()
+      },
+      {
+        externalFileAccess: false
+      }
+    );
+
+    if (!active(token)) return;
+
+    const reader = el("article");
+
+    reader.style.cssText =
+      "background:white;color:#222;" +
+      "padding:14px;line-height:1.7;" +
+      "overflow-wrap:anywhere;" +
+      "overflow:auto;";
+
+    reader.innerHTML = purifier.sanitize(
+      result.value,
+      {
+        ALLOWED_TAGS: [
+          "p", "h1", "h2", "h3",
+          "h4", "h5", "h6",
+          "strong", "b", "em", "i",
+          "u", "s", "sup", "sub",
+          "ul", "ol", "li",
+          "table", "thead", "tbody",
+          "tr", "td", "th",
+          "img", "br", "hr",
+          "div", "span",
+          "blockquote"
+        ],
+
+        ALLOWED_ATTR: [
+          "src", "alt",
+          "colspan", "rowspan"
+        ],
+
+        ALLOW_DATA_ATTR: false
+      }
+    );
+
+    reader.querySelectorAll("img")
+      .forEach(image => {
+        const src =
+          image.getAttribute("src") || "";
+
+        if (
+          !/^data:image\/(?:png|jpeg|gif|webp|bmp);base64,/i
+            .test(src)
+        ) {
+          image.remove();
+          return;
+        }
+
+        image.style.maxWidth = "100%";
+        image.style.height = "auto";
+      });
+
+    reader.querySelectorAll("table")
+      .forEach(table => {
+        table.style.borderCollapse =
+          "collapse";
+
+        table.style.width = "100%";
+      });
+
+    reader.querySelectorAll("td,th")
+      .forEach(cell => {
+        cell.style.cssText =
+          "border:1px solid #ccc;" +
+          "padding:8px;";
+      });
+
+    area.append(reader);
+
+    status.textContent =
+      "Document Word prêt à consulter. " +
+      "Mise en page simplifiée.";
+  }
+
+  // ==========================================
+  // LECTEUR EXCEL ET CSV
+  // ==========================================
+
+  async function renderExcel(
+    blob, area, status, token
+  ) {
+    status.textContent =
+      "Chargement du lecteur de tableaux...";
+
+    const XLSX = await loadScript(
+      "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js",
+      "XLSX"
+    );
+
+    if (!active(token)) return;
+
+    const workbook = XLSX.read(
+      await blob.arrayBuffer(),
+      {
+        type: "array",
+        sheetRows: 10000,
+        cellHTML: false,
+        cellFormula: false
+      }
+    );
+
+    if (!active(token)) return;
+
+    const select = el("select");
+
+    select.style.cssText =
+      "width:100%;padding:12px;" +
+      "margin:10px 0;";
+
+    for (const name of workbook.SheetNames) {
+      const option = el("option", name);
+
+      option.value = name;
+
+      select.append(option);
+    }
+
+    const frame = el("div");
+
+    frame.style.cssText =
+      "overflow:auto;max-height:75vh;";
+
+    const pagination = el("div");
+
+    let page = 0;
+    let rows = [];
+
+    const PAGE_SIZE = 100;
+
+    function drawRows() {
+      frame.replaceChildren();
+      pagination.replaceChildren();
+
+      const table = el("table");
+
+      table.style.cssText =
+        "border-collapse:collapse;" +
+        "min-width:100%;font-size:14px;";
+
+      const start = page * PAGE_SIZE;
+
+      const selectedRows = rows.slice(
+        start,
+        start + PAGE_SIZE
+      );
+
+      selectedRows.forEach((row, index) => {
+        const tr = el("tr");
+
+        const number = el(
+          "th",
+          start + index + 1
+        );
+
+        number.style.cssText =
+          "background:#e6ece6;" +
+          "padding:8px;border:1px solid #ccc;";
+
+        tr.append(number);
+
+        row.slice(0, 100).forEach(value => {
+          const td = el(
+            "td",
+            String(value ?? "")
+          );
+
+          td.style.cssText =
+            "padding:8px;" +
+            "border:1px solid #ccc;" +
+            "min-width:70px;";
+
+          tr.append(td);
+        });
+
+        table.append(tr);
+      });
+
+      frame.append(table);
+
+      const totalPages = Math.max(
+        1,
+        Math.ceil(rows.length / PAGE_SIZE)
+      );
+
+      const prev = button(
+        "← Précédent",
+        () => {
+          if (page > 0) {
+            page--;
+            drawRows();
+          }
+        }
+      );
+
+      const next = button(
+        "Suivant →",
+        () => {
+          if (page + 1 < totalPages) {
+            page++;
+            drawRows();
+          }
+        }
+      );
+
+      prev.disabled = page === 0;
+
+      next.disabled =
+        page + 1 >= totalPages;
+
+      pagination.append(
+        el(
+          "p",
+          "Page " + (page + 1) +
+          " / " + totalPages
+        ),
+        prev,
+        next
+      );
+    }
+
+    function selectSheet() {
+      page = 0;
+
+      rows = XLSX.utils.sheet_to_json(
+        workbook.Sheets[select.value],
+        {
+          header: 1,
+          defval: "",
+          raw: false,
+          range: {
+            s: { r: 0, c: 0 },
+            e: {
+              r: Math.min(
+                9999,
+                XLSX.utils.decode_range(
+                  workbook.Sheets[
+                    select.value
+                  ]["!ref"] || "A1"
+                ).e.r
+              ),
+              c: Math.min(
+                99,
+                XLSX.utils.decode_range(
+                  workbook.Sheets[
+                    select.value
+                  ]["!ref"] || "A1"
+                ).e.c
+              )
+            }
+          }
+        }
+      );
+
+      drawRows();
+    }
+
+    select.onchange = selectSheet;
+
+    area.append(
+      el("h3", "Feuilles de calcul"),
+      select,
+      pagination,
+      frame
+    );
+
+    if (workbook.SheetNames.length) {
+      selectSheet();
+    }
+
+    status.textContent =
+      "Tableau prêt à consulter. " +
+      "Aperçu limité à 10 000 lignes " +
+      "et 100 colonnes par feuille.";
+  }
+
+  // ==========================================
+  // LECTEUR POWERPOINT PPTX
+  // ==========================================
+
+  async function renderPowerPoint(
+    blob, area, status, token
+  ) {
+    status.textContent =
+      "Chargement du lecteur PowerPoint...";
+
+    const JSZip = await loadScript(
+      "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
+      "JSZip"
+    );
+
+    if (!active(token)) return;
+
+    const zip = await JSZip.loadAsync(
+      await blob.arrayBuffer()
+    );
+
+    if (!active(token)) return;
+
+    const parser = new DOMParser();
+
+    function parseXml(text) {
+      const xml = parser.parseFromString(
+        text,
+        "application/xml"
+      );
+
+      if (
+        xml.getElementsByTagName(
+          "parsererror"
+        ).length
+      ) {
+        throw new Error(
+          "Document XML invalide."
+        );
+      }
+
+      return xml;
+    }
+
+    function resolvePath(base, target) {
+      if (
+        /^[a-z][a-z0-9+.-]*:/i.test(target) ||
+        target.startsWith("//")
+      ) {
+        return null;
+      }
+
+      const parts = (
+        target.startsWith("/")
+          ? target.slice(1)
+          : base + "/" + target
+      ).split("/");
+
+      const output = [];
+
+      for (const part of parts) {
+        if (part === "..") {
+          output.pop();
+        } else if (
+          part !== "." &&
+          part !== ""
+        ) {
+          output.push(part);
+        }
+      }
+
+      return output.join("/");
+    }
+
+    async function readXml(path) {
+      const file = zip.file(path);
+
+      if (!file) return null;
+
+      return parseXml(
+        await file.async("string")
+      );
+    }
+
+    let slides = [];
+
+    const presentation = await readXml(
+      "ppt/presentation.xml"
+    );
+
+    const presentationRels = await readXml(
+      "ppt/_rels/presentation.xml.rels"
+    );
+
+    if (presentation && presentationRels) {
+      const relationMap = new Map();
+
+      for (
+        const relation of
+        presentationRels
+          .getElementsByTagNameNS(
+            "*", "Relationship"
+          )
+      ) {
+        if (
+          relation.getAttribute("TargetMode")
+            === "External"
+        ) continue;
+
+        relationMap.set(
+          relation.getAttribute("Id"),
+          resolvePath(
+            "ppt",
+            relation.getAttribute("Target")
+              || ""
+          )
+        );
+      }
+
+      for (
+        const slide of
+        presentation.getElementsByTagNameNS(
+          "*", "sldId"
+        )
+      ) {
+        const id =
+          slide.getAttributeNS(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+            "id"
+          );
+
+        const path = relationMap.get(id);
+
+        if (path && zip.file(path)) {
+          slides.push(path);
+        }
+      }
+    }
+
+    if (!slides.length) {
+      slides = Object.keys(zip.files)
+        .filter(path =>
+          /^ppt\/slides\/slide\d+\.xml$/
+            .test(path)
+        )
+        .sort((a, b) =>
+          Number(
+            a.match(/slide(\d+)/)[1]
+          ) -
+          Number(
+            b.match(/slide(\d+)/)[1]
+          )
+        );
+    }
+
+    if (!slides.length) {
+      throw new Error(
+        "Aucune diapositive trouvée."
+      );
+    }
+
+    let current = 0;
+    let busy = false;
+    let slideUrls = [];
+
+    const info = el("p");
+
+    const frame = el("article");
+
+    frame.style.cssText =
+      "background:#f4f6f4;" +
+      "padding:18px;border-radius:12px;" +
+      "line-height:1.6;";
+
+    const previous = button(
+      "← Précédente",
+      () => {
+        if (!busy && current > 0) {
+          current--;
+          draw();
+        }
+      }
+    );
+
+    const next = button(
+      "Suivante →",
+      () => {
+        if (
+          !busy &&
+          current + 1 < slides.length
+        ) {
+          current++;
+          draw();
+        }
+      }
+    );
+
+    area.append(
+      info,
+      previous,
+      next,
+      frame
+    );
+
+    async function draw() {
+      if (busy || !active(token)) return;
+
+      busy = true;
+
+      previous.disabled = true;
+      next.disabled = true;
+
+      for (const url of slideUrls) {
+        URL.revokeObjectURL(url);
+        objectUrls.delete(url);
+      }
+
+      slideUrls = [];
+
+      frame.replaceChildren();
+
+      try {
+        const path = slides[current];
+
+        const xml = await readXml(path);
+
+        if (!active(token)) return;
+
+        if (!xml) {
+          throw new Error(
+            "Diapositive introuvable."
+          );
+        }
+
+        info.textContent =
+          "Diapositive " +
+          (current + 1) +
+          " / " + slides.length;
+
+        const paragraphs =
+          xml.getElementsByTagNameNS(
+            "*", "p"
+          );
+
+        for (const paragraph of paragraphs) {
+          const text = Array.from(
+            paragraph
+              .getElementsByTagNameNS(
+                "*", "t"
+              )
+          ).map(node =>
+            node.textContent
+          ).join("");
+
+          if (text.trim()) {
+            frame.append(
+              el("p", text)
+            );
+          }
+        }
+
+        const directory =
+          path.slice(
+            0,
+            path.lastIndexOf("/")
+          );
+
+        const filename =
+          path.split("/").pop();
+
+        const rels = await readXml(
+          directory +
+          "/_rels/" +
+          filename +
+          ".rels"
+        );
+
+        if (!active(token)) return;
+
+        const imageMap = new Map();
+
+        if (rels) {
+          for (
+            const rel of
+            rels.getElementsByTagNameNS(
+              "*", "Relationship"
+            )
+          ) {
+            if (
+              rel.getAttribute("TargetMode")
+                === "External"
+            ) continue;
+
+            if (
+              (
+                rel.getAttribute("Type") ||
+                ""
+              ).endsWith("/image")
+            ) {
+              imageMap.set(
+                rel.getAttribute("Id"),
+                resolvePath(
+                  directory,
+                  rel.getAttribute("Target")
+                    || ""
+                )
+              );
+            }
+          }
+        }
+
+        const images =
+          xml.getElementsByTagNameNS(
+            "*", "blip"
+          );
+
+        for (const item of images) {
+          const id = item.getAttributeNS(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+            "embed"
+          );
+
+          const imagePath =
+            imageMap.get(id);
+
+          if (!imagePath) continue;
+
+          const imageFile =
+            zip.file(imagePath);
+
+          if (
+            !imageFile ||
+            !isImage(imagePath)
+          ) continue;
+
+          const bytes =
+            await imageFile.async(
+              "uint8array"
+            );
+
+          if (!active(token)) return;
+
+          const url = objectUrl(
+            new Blob(
+              [bytes],
+              {
+                type: types[ext(imagePath)]
+              }
+            )
+          );
+
+          slideUrls.push(url);
+
+          const image = el("img");
+
+          image.src = url;
+
+          image.style.cssText =
+            "display:block;" +
+            "max-width:100%;height:auto;" +
+            "margin:12px auto;";
+
+          frame.append(image);
+        }
+
+        if (!frame.childNodes.length) {
+          frame.append(
+            el(
+              "p",
+              "Aucun texte ou image compatible."
+            )
+          );
+        }
+
+        status.textContent =
+          "Présentation prête. " +
+          "Affichage simplifié des textes " +
+          "et images.";
+
+      } catch (error) {
+        if (active(token)) {
+          status.textContent =
+            "Erreur PowerPoint : " +
+            error.message;
+        }
+
+      } finally {
+        busy = false;
+
+        if (active(token)) {
+          previous.disabled =
+            current === 0;
+
+          next.disabled =
+            current + 1 >= slides.length;
+        }
+      }
+    }
+
+    await draw();
+  }
+
+  // ==========================================
+  // LECTEUR IMAGES
+  // ==========================================
+
+  function renderImage(
+    blob, file, area, status
+  ) {
+    const frame = el("div");
+
+    frame.style.cssText =
+      "overflow:auto;max-height:85vh;" +
+      "background:white;";
+
+    const image = el("img");
+
+    image.src = objectUrl(
+      new Blob(
+        [blob],
+        { type: types[ext(file.name)] }
+      )
+    );
+
+    image.alt = displayName(file.name);
+
+    image.style.cssText =
+      "display:block;width:100%;" +
+      "height:auto;max-width:none;";
+
+    frame.append(image);
+
+    let zoom = 100;
+
+    function resize(value) {
+      zoom = Math.max(
+        50, Math.min(300, value)
+      );
+
+      image.style.width = zoom + "%";
+    }
+
+    area.append(
+      button(
+        "Zoom −",
+        () => resize(zoom - 25)
+      ),
+
+      button(
+        "Zoom +",
+        () => resize(zoom + 25)
+      ),
+
+      button(
+        "Ajuster",
+        () => resize(100)
+      ),
+
+      button("Plein écran", () => {
+        if (frame.requestFullscreen) {
+          frame.requestFullscreen()
+            .catch(() =>
+              alert(
+                "Plein écran indisponible."
+              )
+            );
+        }
+      }),
+
+      frame
+    );
+
+    status.textContent =
+      "Illustration prête à consulter.";
+  }
+
+  // ==========================================
+  // LECTEUR DE TEXTES
+  // ==========================================
+
+  async function renderText(
+    blob, area, status, token
+  ) {
+    const limit = 2 * 1024 * 1024;
+
+    const content = await blob
+      .slice(0, limit)
+      .text();
+
+    if (!active(token)) return;
+
+    const reader = el("pre", content);
+
+    reader.style.cssText =
+      "white-space:pre-wrap;" +
+      "overflow-wrap:anywhere;" +
+      "line-height:1.7;" +
+      "font-size:16px;" +
+      "padding:14px;" +
+      "background:#f5f5f5;";
+
+    area.append(reader);
+
+    status.textContent =
+      blob.size > limit
+        ? "Aperçu des 2 premiers Mo. " +
+          "Télécharge le fichier complet."
+        : "Texte prêt à consulter.";
+  }
+
+  // ==========================================
+  // OUVERTURE MULTIFORMAT
+  // ==========================================
 
   async function openFile(file, back) {
     const token = ++generation;
@@ -616,31 +1531,38 @@
 
     area.replaceChildren(
       el("h2", displayName(file.name)),
-      button("← Retour", back),
-      status
-    );
 
-    area.append(
+      button("← Retour", back),
+
       button(
         "Télécharger le document original",
         () =>
           downloadFile(file)
             .catch(e => alert(e.message))
-      )
+      ),
+
+      status
     );
 
     try {
       await authorize();
 
+      if (!active(token)) return;
+
       const extension = ext(file.name);
 
-      if (
-        !isImage(file.name) &&
-        extension !== "pdf" &&
-        extension !== "txt"
-      ) {
+      const supported = [
+        "pdf", "docx", "pptx",
+        "xlsx", "xls", "csv",
+        ...imageTypes,
+        ...textTypes
+      ];
+
+      if (!supported.includes(extension)) {
         status.textContent =
-          "Ce format nécessite un téléchargement.";
+          "Ce format nécessite un " +
+          "téléchargement ou une " +
+          "conversion préalable en PDF.";
 
         return;
       }
@@ -650,119 +1572,61 @@
 
       if (error) throw error;
 
-      if (
-        token !== generation ||
-        !status.isConnected
-      ) return;
+      if (!active(token)) return;
 
       if (extension === "pdf") {
         await renderPdf(
-          data,
-          area,
-          status,
-          token
+          data, area, status, token
         );
 
-        return;
-      }
+      } else if (extension === "docx") {
+        await renderWord(
+          data, area, status, token
+        );
 
-      if (extension === "txt") {
-        const content = await data.text();
+      } else if (extension === "pptx") {
+        await renderPowerPoint(
+          data, area, status, token
+        );
 
-        if (token !== generation) return;
+      } else if (
+        ["xlsx", "xls", "csv"]
+          .includes(extension)
+      ) {
+        await renderExcel(
+          data, area, status, token
+        );
 
-        const text = el("pre", content);
-
-        text.style.whiteSpace = "pre-wrap";
-
-        area.append(text);
+      } else if (isImage(file.name)) {
+        renderImage(
+          data, file, area, status
+        );
 
       } else {
-        viewerUrl = URL.createObjectURL(
-          new Blob([data], {
-            type: types[extension]
-          })
-        );
-
-        const frame = el("div");
-
-        frame.style.cssText =
-          "overflow:auto;max-height:85vh;" +
-          "background:white;";
-
-        const image = el("img");
-
-        image.src = viewerUrl;
-        image.alt = displayName(file.name);
-
-        image.style.cssText =
-          "display:block;width:100%;height:auto;";
-
-        frame.append(image);
-
-        let zoom = 100;
-
-        function resize(value) {
-          zoom = Math.max(
-            50,
-            Math.min(300, value)
-          );
-
-          image.style.width =
-            zoom + "%";
-
-          image.style.maxWidth = "none";
-        }
-
-        area.append(
-          button(
-            "Zoom −",
-            () => resize(zoom - 25)
-          ),
-
-          button(
-            "Zoom +",
-            () => resize(zoom + 25)
-          ),
-
-          button("Plein écran", () => {
-            if (frame.requestFullscreen) {
-              frame.requestFullscreen()
-                .catch(() =>
-                  alert(
-                    "Plein écran indisponible."
-                  )
-                );
-            } else {
-              alert(
-                "Plein écran indisponible."
-              );
-            }
-          }),
-
-          frame
+        await renderText(
+          data, area, status, token
         );
       }
-
-      status.textContent =
-        "Document prêt à consulter.";
 
     } catch (error) {
-      if (token === generation) {
-        status.textContent =
-          "Erreur : " + error.message;
+      if (!active(token)) return;
 
-        area.append(
-          button(
-            "Réessayer",
-            () => openFile(file, back)
-          )
-        );
-      }
+      status.textContent =
+        "Impossible d'afficher le document : " +
+        error.message;
+
+      area.append(
+        button(
+          "Réessayer",
+          () => openFile(file, back)
+        )
+      );
     }
   }
 
-  // VALIDATION DES FICHIERS
+  // ==========================================
+  // VALIDATION DES IMPORTATIONS
+  // ==========================================
 
   async function validateFile(file) {
     const extension = ext(file.name);
@@ -773,7 +1637,7 @@
       );
     }
 
-    if (file.size === 0) {
+    if (!file.size) {
       throw new Error(
         "Le fichier est vide."
       );
@@ -796,7 +1660,9 @@
       if (extension === "png") {
         valid =
           [137,80,78,71,13,10,26,10]
-            .every((v, i) => bytes[i] === v);
+            .every((v, i) =>
+              bytes[i] === v
+            );
 
       } else if (extension === "webp") {
         valid =
@@ -806,6 +1672,19 @@
           String.fromCharCode(
             ...bytes.slice(8, 12)
           ) === "WEBP";
+
+      } else if (extension === "gif") {
+        valid = ["GIF87a", "GIF89a"]
+          .includes(
+            String.fromCharCode(
+              ...bytes.slice(0, 6)
+            )
+          );
+
+      } else if (extension === "bmp") {
+        valid =
+          bytes[0] === 66 &&
+          bytes[1] === 77;
 
       } else {
         valid =
@@ -824,7 +1703,9 @@
     return types[extension];
   }
 
+  // ==========================================
   // FORMATIONS ET BIBLIOTHEQUE
+  // ==========================================
 
   async function openSpace(mode, selected) {
     const token = ++generation;
@@ -832,7 +1713,9 @@
     clearViewer();
 
     const area = getArea();
-    const training = mode === "formation";
+
+    const training =
+      mode === "formation";
 
     area.replaceChildren(
       el("p", "Chargement...")
@@ -841,7 +1724,7 @@
     try {
       const role = await authorize();
 
-      if (token !== generation) return;
+      if (!active(token)) return;
 
       const isAdmin =
         adminRoles.includes(role);
@@ -882,7 +1765,8 @@
 
           area.hidden = true;
 
-          document.getElementById("modules")
+          document
+            .getElementById("modules")
             ?.scrollIntoView({
               behavior: "smooth"
             });
@@ -893,11 +1777,10 @@
         area.append(
           el(
             "p",
-            "Cours PDF, illustrations pédagogiques et formations interactives."
-          )
-        );
+            "Cours, illustrations et " +
+            "formations interactives."
+          ),
 
-        area.append(
           button(
             "📖 Cours et leçons interactives",
             () => {
@@ -938,7 +1821,7 @@
         area.append(
           el(
             "p",
-            "Archives militaires et documents de référence."
+            "Archives et documents de référence."
           )
         );
       }
@@ -983,14 +1866,14 @@
         );
       }
 
-      const categoryName =
-        categories.find(
-          ([id]) => id === selected
-        )?.[1] ||
-        "Anciens fichiers à reclasser";
-
       area.append(
-        el("h3", categoryName)
+        el(
+          "h3",
+          categories.find(
+            ([id]) => id === selected
+          )?.[1] ||
+          "Anciens fichiers à reclasser"
+        )
       );
 
       const status = el("p");
@@ -1006,7 +1889,9 @@
         "width:100%;padding:12px;" +
         "margin:10px 0;";
 
-      // IMPORTATION ADMINISTRATEUR
+      // ======================================
+      // IMPORTATION MULTIPLE
+      // ======================================
 
       if (
         isAdmin &&
@@ -1025,12 +1910,11 @@
 
         progress.max = 100;
         progress.value = 0;
+        progress.hidden = true;
 
         progress.style.cssText =
           "width:100%;height:18px;" +
           "margin:10px 0;";
-
-        progress.hidden = true;
 
         const upload = button(
           "Importer les fichiers",
@@ -1088,7 +1972,8 @@
                     "-" + safeName;
 
                   const path = selected
-                    ? selected + "/" + filename
+                    ? selected +
+                      "/" + filename
                     : filename;
 
                   const { error } =
@@ -1119,11 +2004,6 @@
                     processed /
                     files.length * 100
                   );
-
-                status.textContent =
-                  "Fichiers traités : " +
-                  processed +
-                  "/" + files.length;
               }
 
               input.value = "";
@@ -1131,14 +2011,15 @@
               await refresh();
 
               status.textContent =
-                success +
-                "/" + files.length +
+                success + "/" +
+                files.length +
                 " fichier(s) importé(s). " +
                 failures.join(" | ");
 
             } catch (error) {
               status.textContent =
-                "Erreur : " + error.message;
+                "Erreur : " +
+                error.message;
 
             } finally {
               upload.disabled = false;
@@ -1155,7 +2036,9 @@
 
           el(
             "p",
-            "Importation multiple des PDF, images et documents."
+            "Importation multiple des PDF, " +
+            "Word, PowerPoint, Excel, " +
+            "textes et images."
           ),
 
           el(
@@ -1179,8 +2062,6 @@
 
       let files = [];
 
-      // AFFICHAGE DES FICHIERS
-
       function render() {
         results.replaceChildren();
 
@@ -1188,12 +2069,12 @@
           search.value
             .toLocaleLowerCase("fr");
 
-        const filtered =
-          files.filter(file =>
+        const filtered = files.filter(
+          file =>
             displayName(file.name)
               .toLocaleLowerCase("fr")
               .includes(query)
-          );
+        );
 
         results.append(
           el(
@@ -1221,15 +2102,34 @@
             "padding:14px;margin:12px 0;" +
             "overflow-wrap:anywhere;";
 
+          const extension = ext(file.name);
+
+          const icons = {
+            pdf: "📕",
+            doc: "📘",
+            docx: "📘",
+            ppt: "📙",
+            pptx: "📙",
+            xls: "📗",
+            xlsx: "📗",
+            csv: "📊"
+          };
+
           card.append(
             el(
               "h3",
               (
                 isImage(file.name)
-                  ? "🖼️ "
-                  : "📄 "
+                  ? "🖼️"
+                  : icons[extension] || "📄"
               ) +
-              displayName(file.name)
+              " " + displayName(file.name)
+            ),
+
+            el(
+              "p",
+              "Format : " +
+              extension.toUpperCase()
             )
           );
 
@@ -1255,22 +2155,24 @@
               () => openFile(
                 file,
                 () => openSpace(
-                  mode,
-                  selected
+                  mode, selected
                 )
               )
             ),
 
             button(
               "Télécharger",
-              () => downloadFile(file)
-                .catch(e =>
-                  alert(e.message)
-                )
+              () =>
+                downloadFile(file)
+                  .catch(e =>
+                    alert(e.message)
+                  )
             )
           );
 
-          // RECLASSEMENT DES ILLUSTRATIONS
+          // ==================================
+          // RECLASSEMENT ADMINISTRATEUR
+          // ==================================
 
           if (
             isAdmin &&
@@ -1279,15 +2181,14 @@
             const destination =
               el("select");
 
-            destination.append(
-              el(
-                "option",
-                "Choisir une catégorie"
-              )
+            const empty = el(
+              "option",
+              "Choisir une catégorie"
             );
 
-            destination.options[0].value =
-              "";
+            empty.value = "";
+
+            destination.append(empty);
 
             for (
               const [id, label] of formations
@@ -1312,7 +2213,8 @@
                 }
 
                 if (!confirm(
-                  "Déplacer ce fichier vers la catégorie choisie ?"
+                  "Déplacer ce fichier vers " +
+                  "la catégorie choisie ?"
                 )) return;
 
                 move.disabled = true;
@@ -1352,7 +2254,9 @@
             );
           }
 
+          // ==================================
           // SUPPRESSION ADMINISTRATEUR
+          // ==================================
 
           if (isAdmin) {
             card.append(
@@ -1360,16 +2264,17 @@
                 "Supprimer du serveur",
                 async () => {
                   if (!confirm(
-                    "Supprimer définitivement ce document ?"
+                    "Supprimer définitivement " +
+                    "ce document ?"
                   )) return;
 
                   try {
                     await authorize(true);
 
                     const { error } =
-                      await storage().remove([
-                        file.path
-                      ]);
+                      await storage().remove(
+                        [file.path]
+                      );
 
                     if (error) throw error;
 
@@ -1393,7 +2298,7 @@
 
         files = await listFiles(selected);
 
-        if (token === generation) {
+        if (active(token)) {
           render();
         }
       }
@@ -1403,7 +2308,7 @@
       await refresh();
 
     } catch (error) {
-      if (token === generation) {
+      if (active(token)) {
         area.replaceChildren(
           el(
             "p",
@@ -1413,8 +2318,7 @@
           button(
             "Réessayer",
             () => openSpace(
-              mode,
-              selected
+              mode, selected
             )
           )
         );
@@ -1422,7 +2326,9 @@
     }
   }
 
-  // NAVIGATION PRINCIPALE
+  // ==========================================
+  // NAVIGATION JAMBARE
+  // ==========================================
 
   function activate() {
     const modules =
@@ -1492,12 +2398,15 @@
       );
   }
 
-  if (document.readyState === "loading") {
+  if (
+    document.readyState === "loading"
+  ) {
     document.addEventListener(
       "DOMContentLoaded",
       initialize,
       { once: true }
     );
+
   } else {
     initialize();
   }
