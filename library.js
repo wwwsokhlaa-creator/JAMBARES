@@ -6,6 +6,11 @@
   const MAX_MB = 50;
   const MAX_SIZE = MAX_MB * 1024 * 1024;
 
+  const PDF_VERSION = "4.10.38";
+  const PDF_BASE =
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@" +
+    PDF_VERSION;
+
   const db = () => window.supabaseClient;
   const storage = () => db().storage.from(BUCKET);
 
@@ -49,6 +54,9 @@
 
   let generation = 0;
   let viewerUrl = null;
+  let pdfTask = null;
+  let pdfRender = null;
+  let pdfLibrary = null;
   let bypassFormation = false;
 
   function el(tag, text) {
@@ -73,17 +81,53 @@
   }
 
   function clearViewer() {
+    if (pdfRender) {
+      try {
+        pdfRender.cancel();
+      } catch {}
+      pdfRender = null;
+    }
+
+    if (pdfTask) {
+      const task = pdfTask;
+      pdfTask = null;
+
+      Promise.resolve(task.destroy())
+        .catch(() => {});
+    }
+
     if (viewerUrl) {
       URL.revokeObjectURL(viewerUrl);
       viewerUrl = null;
     }
   }
 
+  async function loadPdfLibrary() {
+    if (!pdfLibrary) {
+      pdfLibrary = import(
+        PDF_BASE + "/legacy/build/pdf.min.mjs"
+      ).then(lib => {
+        lib.GlobalWorkerOptions.workerSrc =
+          PDF_BASE +
+          "/legacy/build/pdf.worker.min.mjs";
+
+        return lib;
+      }).catch(error => {
+        pdfLibrary = null;
+        throw error;
+      });
+    }
+
+    return pdfLibrary;
+  }
+
   function getArea() {
-    let area = document.getElementById("spaceContent");
+    let area =
+      document.getElementById("spaceContent");
 
     if (!area) {
-      const modules = document.getElementById("modules");
+      const modules =
+        document.getElementById("modules");
 
       if (!modules) {
         throw new Error("Espace introuvable.");
@@ -96,7 +140,8 @@
     }
 
     area.style.cssText =
-      "background:white;color:#222;padding:18px;margin-top:18px;border-radius:14px;";
+      "background:white;color:#222;padding:18px;" +
+      "margin-top:18px;border-radius:14px;";
 
     area.hidden = false;
 
@@ -105,10 +150,13 @@
 
   async function authorize(admin = false) {
     if (!db()) {
-      throw new Error("Connexion Supabase indisponible.");
+      throw new Error(
+        "Connexion Supabase indisponible."
+      );
     }
 
-    const { data, error } = await db().auth.getUser();
+    const { data, error } =
+      await db().auth.getUser();
 
     if (error || !data?.user) {
       throw new Error("Connexion requise.");
@@ -121,12 +169,21 @@
         .eq("id", data.user.id)
         .maybeSingle();
 
-    if (profileError || !profile || !profile.role) {
+    if (
+      profileError ||
+      !profile ||
+      !profile.role
+    ) {
       throw new Error("Profil non autorisé.");
     }
 
-    if (admin && !adminRoles.includes(profile.role)) {
-      throw new Error("Accès administrateur requis.");
+    if (
+      admin &&
+      !adminRoles.includes(profile.role)
+    ) {
+      throw new Error(
+        "Accès administrateur requis."
+      );
     }
 
     return profile.role;
@@ -198,18 +255,378 @@
     }, 60000);
   }
 
+  // LECTEUR PDF.JS INTEGRE
+
+  async function renderPdf(
+    data,
+    area,
+    status,
+    token
+  ) {
+    status.textContent =
+      "Initialisation du lecteur PDF...";
+
+    const lib = await loadPdfLibrary();
+
+    if (token !== generation) return;
+
+    const bytes = new Uint8Array(
+      await data.arrayBuffer()
+    );
+
+    if (token !== generation) return;
+
+    const task = lib.getDocument({
+      data: bytes,
+      cMapUrl: PDF_BASE + "/cmaps/",
+      cMapPacked: true,
+      standardFontDataUrl:
+        PDF_BASE + "/standard_fonts/",
+      isEvalSupported: false
+    });
+
+    pdfTask = task;
+
+    const pdf = await task.promise;
+
+    if (token !== generation) return;
+
+    let pageNumber = 1;
+    let zoom = 1;
+    let busy = false;
+
+    const controls = el("div");
+
+    controls.style.cssText =
+      "display:flex;flex-wrap:wrap;" +
+      "align-items:center;justify-content:center;" +
+      "gap:5px;padding:10px;" +
+      "background:#284b35;border-radius:10px;" +
+      "color:white;margin:12px 0;";
+
+    const pageInfo = el("p");
+
+    pageInfo.style.cssText =
+      "width:100%;text-align:center;" +
+      "font-weight:bold;color:white;margin:5px;";
+
+    const frame = el("div");
+
+    frame.style.cssText =
+      "width:100%;overflow:auto;" +
+      "background:#e7e7e7;" +
+      "border-radius:8px;padding:6px;" +
+      "box-sizing:border-box;";
+
+    const canvas = el("canvas");
+
+    canvas.style.cssText =
+      "display:block;background:white;" +
+      "margin:auto;max-width:none;";
+
+    frame.append(canvas);
+
+    const pageInput = el("input");
+
+    pageInput.type = "number";
+    pageInput.min = "1";
+    pageInput.max = String(pdf.numPages);
+    pageInput.value = "1";
+
+    pageInput.setAttribute(
+      "aria-label",
+      "Numéro de page"
+    );
+
+    pageInput.style.cssText =
+      "width:75px;padding:8px;" +
+      "color:#222;background:white;";
+
+    const previous = button(
+      "← Précédente",
+      () => {
+        if (!busy && pageNumber > 1) {
+          pageNumber--;
+          drawPage();
+        }
+      }
+    );
+
+    const next = button(
+      "Suivante →",
+      () => {
+        if (
+          !busy &&
+          pageNumber < pdf.numPages
+        ) {
+          pageNumber++;
+          drawPage();
+        }
+      }
+    );
+
+    const zoomOut = button(
+      "Zoom −",
+      () => {
+        if (!busy) {
+          zoom = Math.max(0.5, zoom - 0.25);
+          drawPage();
+        }
+      }
+    );
+
+    const zoomIn = button(
+      "Zoom +",
+      () => {
+        if (!busy) {
+          zoom = Math.min(3, zoom + 0.25);
+          drawPage();
+        }
+      }
+    );
+
+    const fit = button(
+      "Ajuster",
+      () => {
+        if (!busy) {
+          zoom = 1;
+          drawPage();
+        }
+      }
+    );
+
+    const go = button(
+      "Aller",
+      () => {
+        const target =
+          Number(pageInput.value);
+
+        if (
+          !busy &&
+          Number.isInteger(target) &&
+          target >= 1 &&
+          target <= pdf.numPages
+        ) {
+          pageNumber = target;
+          drawPage();
+        }
+      }
+    );
+
+    const fullscreen = button(
+      "Plein écran",
+      () => {
+        if (frame.requestFullscreen) {
+          frame.requestFullscreen()
+            .catch(() =>
+              alert(
+                "Plein écran indisponible."
+              )
+            );
+        } else {
+          alert(
+            "Plein écran indisponible."
+          );
+        }
+      }
+    );
+
+    const navigationButtons = [
+      previous,
+      next,
+      zoomOut,
+      zoomIn,
+      fit,
+      go
+    ];
+
+    controls.append(
+      pageInfo,
+      previous,
+      next,
+      zoomOut,
+      zoomIn,
+      fit,
+      pageInput,
+      go,
+      fullscreen
+    );
+
+    area.append(controls, frame);
+
+    async function drawPage() {
+      if (
+        busy ||
+        token !== generation
+      ) return;
+
+      busy = true;
+
+      navigationButtons.forEach(b => {
+        b.disabled = true;
+      });
+
+      status.textContent =
+        "Chargement de la page " +
+        pageNumber + "...";
+
+      let page = null;
+
+      try {
+        page = await pdf.getPage(pageNumber);
+
+        if (token !== generation) return;
+
+        const original =
+          page.getViewport({ scale: 1 });
+
+        const availableWidth =
+          Math.max(200, frame.clientWidth - 12);
+
+        const scale =
+          availableWidth /
+          original.width * zoom;
+
+        const viewport =
+          page.getViewport({ scale });
+
+        const pixelRatio = Math.min(
+          window.devicePixelRatio || 1,
+          2,
+          4096 / Math.max(
+            viewport.width,
+            viewport.height
+          ),
+          Math.sqrt(
+            12000000 /
+            (viewport.width * viewport.height)
+          )
+        );
+
+        canvas.width = Math.max(
+          1,
+          Math.floor(
+            viewport.width * pixelRatio
+          )
+        );
+
+        canvas.height = Math.max(
+          1,
+          Math.floor(
+            viewport.height * pixelRatio
+          )
+        );
+
+        canvas.style.width =
+          viewport.width + "px";
+
+        canvas.style.height =
+          viewport.height + "px";
+
+        const context =
+          canvas.getContext("2d");
+
+        if (!context) {
+          throw new Error(
+            "Affichage graphique indisponible."
+          );
+        }
+
+        const task = page.render({
+          canvasContext: context,
+          viewport,
+          transform: [
+            pixelRatio, 0,
+            0, pixelRatio,
+            0, 0
+          ]
+        });
+
+        pdfRender = task;
+
+        await task.promise;
+
+        if (pdfRender === task) {
+          pdfRender = null;
+        }
+
+        if (token !== generation) return;
+
+        pageInfo.textContent =
+          "Page " + pageNumber +
+          " / " + pdf.numPages +
+          " — Zoom " +
+          Math.round(zoom * 100) + " %";
+
+        pageInput.value =
+          String(pageNumber);
+
+        status.textContent =
+          "Document prêt à consulter.";
+
+      } catch (error) {
+        if (
+          token === generation &&
+          error.name !==
+            "RenderingCancelledException"
+        ) {
+          status.textContent =
+            "Erreur PDF : " + error.message;
+        }
+
+      } finally {
+        busy = false;
+
+        if (page) {
+          try {
+            page.cleanup();
+          } catch {}
+        }
+
+        if (token === generation) {
+          navigationButtons.forEach(b => {
+            b.disabled = false;
+          });
+
+          previous.disabled =
+            pageNumber <= 1;
+
+          next.disabled =
+            pageNumber >= pdf.numPages;
+        }
+      }
+    }
+
+    await drawPage();
+  }
+
+  // CONSULTATION DES DOCUMENTS
+
   async function openFile(file, back) {
     const token = ++generation;
 
     clearViewer();
 
     const area = getArea();
-    const status = el("p", "Chargement du document...");
+
+    const status = el(
+      "p",
+      "Chargement du document..."
+    );
 
     area.replaceChildren(
       el("h2", displayName(file.name)),
       button("← Retour", back),
       status
+    );
+
+    area.append(
+      button(
+        "Télécharger le document original",
+        () =>
+          downloadFile(file)
+            .catch(e => alert(e.message))
+      )
     );
 
     try {
@@ -225,12 +642,6 @@
         status.textContent =
           "Ce format nécessite un téléchargement.";
 
-        area.append(
-          button("Télécharger", () =>
-            downloadFile(file).catch(e => alert(e.message))
-          )
-        );
-
         return;
       }
 
@@ -243,6 +654,17 @@
         token !== generation ||
         !status.isConnected
       ) return;
+
+      if (extension === "pdf") {
+        await renderPdf(
+          data,
+          area,
+          status,
+          token
+        );
+
+        return;
+      }
 
       if (extension === "txt") {
         const content = await data.text();
@@ -262,95 +684,105 @@
           })
         );
 
-        if (isImage(file.name)) {
-          const frame = el("div");
+        const frame = el("div");
 
-          frame.style.cssText =
-            "overflow:auto;max-height:85vh;background:white;";
+        frame.style.cssText =
+          "overflow:auto;max-height:85vh;" +
+          "background:white;";
 
-          const image = el("img");
+        const image = el("img");
 
-          image.src = viewerUrl;
-          image.alt = displayName(file.name);
+        image.src = viewerUrl;
+        image.alt = displayName(file.name);
 
-          image.style.cssText =
-            "display:block;width:100%;height:auto;";
+        image.style.cssText =
+          "display:block;width:100%;height:auto;";
 
-          frame.append(image);
+        frame.append(image);
 
-          let zoom = 100;
+        let zoom = 100;
 
-          function resize(value) {
-            zoom = Math.max(50, Math.min(300, value));
-
-            image.style.width = zoom + "%";
-            image.style.maxWidth = "none";
-          }
-
-          area.append(
-            button("Zoom −", () =>
-              resize(zoom - 25)
-            ),
-
-            button("Zoom +", () =>
-              resize(zoom + 25)
-            ),
-
-            button("Plein écran", () => {
-              if (frame.requestFullscreen) {
-                frame.requestFullscreen().catch(() =>
-                  alert("Plein écran indisponible.")
-                );
-              } else {
-                alert("Plein écran indisponible.");
-              }
-            }),
-
-            frame
+        function resize(value) {
+          zoom = Math.max(
+            50,
+            Math.min(300, value)
           );
 
-        } else {
-          const viewer = el("iframe");
+          image.style.width =
+            zoom + "%";
 
-          viewer.title = "Lecteur PDF JAMBARE";
-          viewer.src = viewerUrl;
-
-          viewer.style.cssText =
-            "width:100%;height:75vh;border:0;";
-
-          area.append(viewer);
+          image.style.maxWidth = "none";
         }
+
+        area.append(
+          button(
+            "Zoom −",
+            () => resize(zoom - 25)
+          ),
+
+          button(
+            "Zoom +",
+            () => resize(zoom + 25)
+          ),
+
+          button("Plein écran", () => {
+            if (frame.requestFullscreen) {
+              frame.requestFullscreen()
+                .catch(() =>
+                  alert(
+                    "Plein écran indisponible."
+                  )
+                );
+            } else {
+              alert(
+                "Plein écran indisponible."
+              );
+            }
+          }),
+
+          frame
+        );
       }
 
       status.textContent =
         "Document prêt à consulter.";
 
-      area.append(
-        button("Télécharger", () =>
-          downloadFile(file).catch(e => alert(e.message))
-        )
-      );
-
     } catch (error) {
-      status.textContent =
-        "Erreur : " + error.message;
+      if (token === generation) {
+        status.textContent =
+          "Erreur : " + error.message;
+
+        area.append(
+          button(
+            "Réessayer",
+            () => openFile(file, back)
+          )
+        );
+      }
     }
   }
+
+  // VALIDATION DES FICHIERS
 
   async function validateFile(file) {
     const extension = ext(file.name);
 
     if (!types[extension]) {
-      throw new Error("Format non accepté.");
+      throw new Error(
+        "Format non accepté."
+      );
     }
 
     if (file.size === 0) {
-      throw new Error("Le fichier est vide.");
+      throw new Error(
+        "Le fichier est vide."
+      );
     }
 
     if (file.size > MAX_SIZE) {
       throw new Error(
-        "Fichier supérieur à " + MAX_MB + " Mo."
+        "Fichier supérieur à " +
+        MAX_MB + " Mo."
       );
     }
 
@@ -362,13 +794,18 @@
       let valid = false;
 
       if (extension === "png") {
-        valid = [137,80,78,71,13,10,26,10]
-          .every((v, i) => bytes[i] === v);
+        valid =
+          [137,80,78,71,13,10,26,10]
+            .every((v, i) => bytes[i] === v);
 
       } else if (extension === "webp") {
         valid =
-          String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
-          String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+          String.fromCharCode(
+            ...bytes.slice(0, 4)
+          ) === "RIFF" &&
+          String.fromCharCode(
+            ...bytes.slice(8, 12)
+          ) === "WEBP";
 
       } else {
         valid =
@@ -378,12 +815,16 @@
       }
 
       if (!valid) {
-        throw new Error("Fichier image invalide.");
+        throw new Error(
+          "Fichier image invalide."
+        );
       }
     }
 
     return types[extension];
   }
+
+  // FORMATIONS ET BIBLIOTHEQUE
 
   async function openSpace(mode, selected) {
     const token = ++generation;
@@ -402,7 +843,8 @@
 
       if (token !== generation) return;
 
-      const isAdmin = adminRoles.includes(role);
+      const isAdmin =
+        adminRoles.includes(role);
 
       const categories = training
         ? formations
@@ -413,9 +855,14 @@
       }
 
       if (
-        !categories.some(([id]) => id === selected) &&
-        !(training && isAdmin &&
-          selected === "images-illustrations")
+        !categories.some(
+          ([id]) => id === selected
+        ) &&
+        !(
+          training &&
+          isAdmin &&
+          selected === "images-illustrations"
+        )
       ) {
         selected = categories[0][0];
       }
@@ -451,31 +898,40 @@
         );
 
         area.append(
-          button("📖 Cours et leçons interactives", () => {
-            generation++;
+          button(
+            "📖 Cours et leçons interactives",
+            () => {
+              generation++;
 
-            clearViewer();
+              clearViewer();
 
-            const card = Array.from(
-              document.querySelectorAll("#modules .module")
-            ).find(node =>
-              node.querySelector("h3")
-                ?.textContent.trim() === "Formations"
-            );
+              const card = Array.from(
+                document.querySelectorAll(
+                  "#modules .module"
+                )
+              ).find(node =>
+                node.querySelector("h3")
+                  ?.textContent.trim() ===
+                    "Formations"
+              );
 
-            if (!card) {
-              alert("Espace Formations introuvable.");
-              return;
+              if (!card) {
+                alert(
+                  "Espace Formations introuvable."
+                );
+
+                return;
+              }
+
+              bypassFormation = true;
+
+              try {
+                card.click();
+              } finally {
+                bypassFormation = false;
+              }
             }
-
-            bypassFormation = true;
-
-            try {
-              card.click();
-            } finally {
-              bypassFormation = false;
-            }
-          })
+          )
         );
 
       } else {
@@ -490,7 +946,10 @@
       const navigation = el("div");
 
       navigation.style.cssText =
-        "display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;";
+        "display:grid;" +
+        "grid-template-columns:" +
+        "repeat(auto-fit,minmax(140px,1fr));" +
+        "gap:8px;";
 
       for (const [id, label] of categories) {
         const b = button(
@@ -499,10 +958,13 @@
         );
 
         b.style.cssText =
-          "color:white;padding:14px;border:0;border-radius:10px;" +
-          (id === selected
-            ? "background:#a38640;"
-            : "background:#284b35;");
+          "color:white;padding:14px;" +
+          "border:0;border-radius:10px;" +
+          (
+            id === selected
+              ? "background:#a38640;"
+              : "background:#284b35;"
+          );
 
         navigation.append(b);
       }
@@ -522,7 +984,9 @@
       }
 
       const categoryName =
-        categories.find(([id]) => id === selected)?.[1] ||
+        categories.find(
+          ([id]) => id === selected
+        )?.[1] ||
         "Anciens fichiers à reclasser";
 
       area.append(
@@ -534,11 +998,15 @@
       const results = el("div");
 
       search.type = "search";
+
       search.placeholder =
         "Rechercher un document...";
 
       search.style.cssText =
-        "width:100%;padding:12px;margin:10px 0;";
+        "width:100%;padding:12px;" +
+        "margin:10px 0;";
+
+      // IMPORTATION ADMINISTRATEUR
 
       if (
         isAdmin &&
@@ -559,17 +1027,22 @@
         progress.value = 0;
 
         progress.style.cssText =
-          "width:100%;height:18px;margin:10px 0;";
+          "width:100%;height:18px;" +
+          "margin:10px 0;";
 
         progress.hidden = true;
 
         const upload = button(
           "Importer les fichiers",
           async () => {
-            const files = Array.from(input.files);
+            const files =
+              Array.from(input.files);
 
             if (!files.length) {
-              alert("Sélectionne les fichiers.");
+              alert(
+                "Sélectionne les fichiers."
+              );
+
               return;
             }
 
@@ -593,28 +1066,40 @@
                     await validateFile(file);
 
                   status.textContent =
-                    "Importation de " + file.name +
+                    "Importation de " +
+                    file.name +
                     " (" +
-                    (file.size / 1024 / 1024).toFixed(1) +
+                    (
+                      file.size /
+                      1024 / 1024
+                    ).toFixed(1) +
                     " Mo)...";
 
                   const safeName = file.name
                     .normalize("NFKD")
-                    .replace(/[^a-zA-Z0-9._-]/g, "_")
+                    .replace(
+                      /[^a-zA-Z0-9._-]/g,
+                      "_"
+                    )
                     .slice(-150);
 
                   const filename =
-                    crypto.randomUUID() + "-" + safeName;
+                    crypto.randomUUID() +
+                    "-" + safeName;
 
                   const path = selected
                     ? selected + "/" + filename
                     : filename;
 
                   const { error } =
-                    await storage().upload(path, file, {
-                      upsert: false,
-                      contentType
-                    });
+                    await storage().upload(
+                      path,
+                      file,
+                      {
+                        upsert: false,
+                        contentType
+                      }
+                    );
 
                   if (error) throw error;
 
@@ -622,7 +1107,8 @@
 
                 } catch (error) {
                   failures.push(
-                    file.name + " : " + error.message
+                    file.name +
+                    " : " + error.message
                   );
                 }
 
@@ -630,12 +1116,14 @@
 
                 progress.value =
                   Math.round(
-                    processed / files.length * 100
+                    processed /
+                    files.length * 100
                   );
 
                 status.textContent =
                   "Fichiers traités : " +
-                  processed + "/" + files.length;
+                  processed +
+                  "/" + files.length;
               }
 
               input.value = "";
@@ -643,7 +1131,8 @@
               await refresh();
 
               status.textContent =
-                success + "/" + files.length +
+                success +
+                "/" + files.length +
                 " fichier(s) importé(s). " +
                 failures.join(" | ");
 
@@ -659,7 +1148,10 @@
         );
 
         area.append(
-          el("h3", "🔐 Espace administrateur"),
+          el(
+            "h3",
+            "🔐 Espace administrateur"
+          ),
 
           el(
             "p",
@@ -668,7 +1160,8 @@
 
           el(
             "p",
-            MAX_MB + " Mo maximum par fichier."
+            MAX_MB +
+            " Mo maximum par fichier."
           ),
 
           input,
@@ -686,22 +1179,27 @@
 
       let files = [];
 
+      // AFFICHAGE DES FICHIERS
+
       function render() {
         results.replaceChildren();
 
         const query =
-          search.value.toLocaleLowerCase("fr");
+          search.value
+            .toLocaleLowerCase("fr");
 
-        const filtered = files.filter(file =>
-          displayName(file.name)
-            .toLocaleLowerCase("fr")
-            .includes(query)
-        );
+        const filtered =
+          files.filter(file =>
+            displayName(file.name)
+              .toLocaleLowerCase("fr")
+              .includes(query)
+          );
 
         results.append(
           el(
             "p",
-            filtered.length + " fichier(s) disponible(s)"
+            filtered.length +
+            " fichier(s) disponible(s)"
           )
         );
 
@@ -718,56 +1216,84 @@
           const card = el("article");
 
           card.style.cssText =
-            "border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0;overflow-wrap:anywhere;";
+            "border:1px solid #ddd;" +
+            "border-radius:12px;" +
+            "padding:14px;margin:12px 0;" +
+            "overflow-wrap:anywhere;";
 
           card.append(
             el(
               "h3",
-              (isImage(file.name) ? "🖼️ " : "📄 ") +
+              (
+                isImage(file.name)
+                  ? "🖼️ "
+                  : "📄 "
+              ) +
               displayName(file.name)
             )
           );
 
-          const size = file.metadata?.size;
+          const size =
+            file.metadata?.size;
 
           if (typeof size === "number") {
             card.append(
               el(
                 "p",
                 "Taille : " +
-                (size / 1024 / 1024).toFixed(2) +
+                (
+                  size / 1024 / 1024
+                ).toFixed(2) +
                 " Mo"
               )
             );
           }
 
           card.append(
-            button("Consulter", () =>
-              openFile(
+            button(
+              "Consulter",
+              () => openFile(
                 file,
-                () => openSpace(mode, selected)
+                () => openSpace(
+                  mode,
+                  selected
+                )
               )
             ),
 
-            button("Télécharger", () =>
-              downloadFile(file).catch(e => alert(e.message))
+            button(
+              "Télécharger",
+              () => downloadFile(file)
+                .catch(e =>
+                  alert(e.message)
+                )
             )
           );
+
+          // RECLASSEMENT DES ILLUSTRATIONS
 
           if (
             isAdmin &&
             selected === "images-illustrations"
           ) {
-            const destination = el("select");
+            const destination =
+              el("select");
 
             destination.append(
-              el("option", "Choisir une catégorie")
+              el(
+                "option",
+                "Choisir une catégorie"
+              )
             );
 
-            destination.options[0].value = "";
+            destination.options[0].value =
+              "";
 
-            for (const [id, label] of formations) {
-              const option = el("option", label);
+            for (
+              const [id, label] of formations
+            ) {
+              const option =
+                el("option", label);
 
               option.value = id;
 
@@ -778,7 +1304,10 @@
               "Reclasser",
               async () => {
                 if (!destination.value) {
-                  alert("Choisis une catégorie.");
+                  alert(
+                    "Choisis une catégorie."
+                  );
+
                   return;
                 }
 
@@ -792,8 +1321,10 @@
                   await authorize(true);
 
                   const target =
-                    destination.value + "/" +
-                    crypto.randomUUID() + "-" +
+                    destination.value +
+                    "/" +
+                    crypto.randomUUID() +
+                    "-" +
                     displayName(file.name);
 
                   const { error } =
@@ -815,8 +1346,13 @@
               }
             );
 
-            card.append(destination, move);
+            card.append(
+              destination,
+              move
+            );
           }
+
+          // SUPPRESSION ADMINISTRATEUR
 
           if (isAdmin) {
             card.append(
@@ -869,16 +1405,24 @@
     } catch (error) {
       if (token === generation) {
         area.replaceChildren(
-          el("p", "Erreur : " + error.message),
+          el(
+            "p",
+            "Erreur : " + error.message
+          ),
 
           button(
             "Réessayer",
-            () => openSpace(mode, selected)
+            () => openSpace(
+              mode,
+              selected
+            )
           )
         );
       }
     }
   }
+
+  // NAVIGATION PRINCIPALE
 
   function activate() {
     const modules =
@@ -886,55 +1430,76 @@
 
     if (!modules) return;
 
-    modules.addEventListener("click", event => {
-      const card =
-        event.target.closest(".module");
+    modules.addEventListener(
+      "click",
+      event => {
+        const card =
+          event.target.closest(".module");
 
-      if (!card) return;
+        if (!card) return;
 
-      const name = card.querySelector("h3")
-        ?.textContent.trim();
+        const name =
+          card.querySelector("h3")
+            ?.textContent.trim();
 
-      if (
-        name === "Formations" &&
-        !bypassFormation
-      ) {
-        event.stopImmediatePropagation();
+        if (
+          name === "Formations" &&
+          !bypassFormation
+        ) {
+          event.stopImmediatePropagation();
 
-        openSpace("formation");
+          openSpace("formation");
 
-      } else if (name === "Bibliothèque") {
-        event.stopImmediatePropagation();
+        } else if (
+          name === "Bibliothèque"
+        ) {
+          event.stopImmediatePropagation();
 
-        openSpace("bibliotheque");
+          openSpace("bibliotheque");
 
-      } else {
-        generation++;
+        } else {
+          generation++;
 
-        clearViewer();
-      }
-
-    }, true);
+          clearViewer();
+        }
+      },
+      true
+    );
   }
 
-  activate();
+  function initialize() {
+    activate();
 
-  window.supabaseClient?.auth.onAuthStateChange(
-    event => {
-      if (event === "SIGNED_OUT") {
-        generation++;
+    window.supabaseClient
+      ?.auth.onAuthStateChange(
+        event => {
+          if (event === "SIGNED_OUT") {
+            generation++;
 
-        clearViewer();
+            clearViewer();
 
-        const area =
-          document.getElementById("spaceContent");
+            const area =
+              document.getElementById(
+                "spaceContent"
+              );
 
-        if (area) {
-          area.replaceChildren();
-          area.hidden = true;
+            if (area) {
+              area.replaceChildren();
+              area.hidden = true;
+            }
+          }
         }
-      }
-    }
-  );
+      );
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener(
+      "DOMContentLoaded",
+      initialize,
+      { once: true }
+    );
+  } else {
+    initialize();
+  }
 
 })();
