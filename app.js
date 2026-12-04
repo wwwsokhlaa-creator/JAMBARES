@@ -339,9 +339,9 @@
     try {
       const { data: exams, error } = await client()
         .from("assessments")
-        .select("id,title,description,duration_minutes")
+        .select("id,title,description,duration_minutes,seconds_per_question,planned_questions")
         .eq("is_published", true)
-        .order("created_at", { ascending: false });
+        .order("title", { ascending: true });
 
       if (error) throw error;
 
@@ -365,7 +365,19 @@
         return;
       }
 
+      const parcours = ["VERS LE CAT1", "VERS LE CAT2", "VERS LE CIA", "AUGMENTATION DE CONNAISSANCES", "Autres examens"];
+      const groupOf = exam => parcours.slice(0, 4).find(p => exam.title.startsWith(p)) || parcours[4];
+      const series = exam => Number(exam.title.match(/Série\s+(\d+)/i)?.[1] || 0);
+      exams.sort((a,b) => parcours.indexOf(groupOf(a)) - parcours.indexOf(groupOf(b)) || series(a)-series(b) || a.title.localeCompare(b.title, "fr", {numeric:true}));
+      let previousGroup = null;
       exams.forEach(exam => {
+        const group = groupOf(exam);
+        if (group !== previousGroup) {
+          const h = document.createElement("h3");
+          h.textContent = group;
+          content.appendChild(h);
+          previousGroup = group;
+        }
         const card = document.createElement("article");
         card.style.cssText =
           "border:1px solid #ddd;padding:16px;margin:14px 0;border-radius:12px;";
@@ -378,10 +390,8 @@
           exam.description || "Évaluation de connaissances.";
 
         const duration = document.createElement("p");
-        duration.textContent =
-          "Durée : " +
-          (exam.duration_minutes || "Non précisée") +
-          " minute(s)";
+        const seconds = Number(exam.planned_questions) * Number(exam.seconds_per_question);
+        duration.textContent = seconds > 0 ? `Durée : ${Math.floor(seconds/60)} min ${seconds%60} s` : `Durée : ${exam.duration_minutes || "Non précisée"} min`;
 
         const start = makeButton(
           "Commencer l'examen",
@@ -430,125 +440,74 @@
 
   // AFFICHER LES QUESTIONS
   function renderExam(exam, questions) {
-    content.replaceChildren();
-
-    const heading = document.createElement("h2");
-    heading.textContent = exam.title;
-
-    content.append(heading, backButton());
-
-    const info = document.createElement("p");
-    info.textContent = questions.length + " question(s)";
-    content.appendChild(info);
-
-    const form = document.createElement("form");
-
-    questions.forEach((question, index) => {
-      const fieldset = document.createElement("fieldset");
-      fieldset.style.cssText =
-        "border:1px solid #ddd;border-radius:10px;padding:14px;margin:16px 0;";
-
-      const legend = document.createElement("legend");
-      legend.textContent =
-        (index + 1) + ". " + question.prompt;
-
-      fieldset.appendChild(legend);
-
-      let options = question.options;
-
-      if (typeof options === "string") {
-        try {
-          options = JSON.parse(options);
-        } catch {
-          options = [];
-        }
-      }
-
-      if (!Array.isArray(options)) options = [];
-
-      options.forEach((option, optionIndex) => {
-        const label = document.createElement("label");
-        label.style.cssText =
-          "display:block;padding:9px 4px;cursor:pointer;";
-
-        const radio = document.createElement("input");
-        radio.type = "radio";
-        radio.name = question.id;
-        radio.value = String(optionIndex);
-        radio.required = true;
-
-        label.append(
-          radio,
-          document.createTextNode(" " + String(option))
-        );
-
-        fieldset.appendChild(label);
-      });
-
-      form.appendChild(fieldset);
-    });
-
-    const submit = document.createElement("button");
-    submit.type = "submit";
-    submit.textContent = "Soumettre mes réponses";
-
-    form.appendChild(submit);
-
-    form.addEventListener("submit", async event => {
-      event.preventDefault();
-
-      const answers = {};
-
-      for (const question of questions) {
-        const selected = form.querySelector(
-          'input[name="' + question.id + '"]:checked'
-        );
-
-        if (!selected) {
-          showMessage(
-            "Réponds à toutes les questions avant de soumettre."
-          );
-          return;
-        }
-
-        answers[question.id] = Number(selected.value);
-      }
-
-      submit.disabled = true;
-      submit.textContent = "Correction en cours...";
-
-      try {
-        const { data, error } = await client().rpc(
-          "grade_assessment",
-          {
-            p_assessment_id: exam.id,
-            p_answers: answers
-          }
-        );
-
-        if (error) throw error;
-
-        const result = Array.isArray(data) ? data[0] : data;
-
-        if (!result) {
-          throw new Error("Aucun résultat reçu.");
-        }
-
-        showResults(result, questions);
-
-      } catch (error) {
-        console.error("Correction JAMBARE :", error);
-        submit.disabled = false;
-        submit.textContent = "Soumettre mes réponses";
-
-        alert(
-          "Impossible de corriger l'examen : " + error.message
-        );
-      }
-    });
-
-    content.appendChild(form);
+    const answers = {};
+    const seconds = Math.max(1, Number(exam.seconds_per_question) || 10);
+    const userId = currentUser?.id;
+    let index = 0, timer = null, busy = false, stopped = false;
+    const root = document.createElement("div");
+    content.replaceChildren(root);
     content.hidden = false;
+    const active = () => !stopped && root.isConnected && !content.hidden && currentUser?.id === userId;
+    const stop = () => { clearInterval(timer); stopped = true; };
+    function heading(text, tag = "h2") {
+      const el = document.createElement(tag); el.textContent = text; root.appendChild(el); return el;
+    }
+    async function finish() {
+      clearInterval(timer);
+      if (!active() || busy) return;
+      busy = true;
+      root.replaceChildren();
+      heading("Correction en cours...");
+      try {
+        const {data,error} = await client().rpc("grade_assessment", {p_assessment_id:exam.id,p_answers:answers});
+        if (error) throw error;
+        const result = Array.isArray(data) ? data[0] : data;
+        if (!result) throw new Error("Aucun résultat reçu.");
+        if (active()) { stop(); showResults(result,questions); }
+      } catch(error) {
+        if (!active()) return;
+        root.replaceChildren();
+        heading("Impossible de confirmer le résultat : " + error.message, "p");
+        root.append(makeButton("Consulter mon historique", () => {stop(); openHistory();}), makeButton("Retour aux examens", () => {stop(); openEvaluations();}));
+      } finally { busy = false; }
+    }
+    function showQuestion() {
+      if (!active()) {stop(); return;}
+      if (index >= questions.length) {finish(); return;}
+      root.replaceChildren();
+      heading(exam.title);
+      root.appendChild(makeButton("Abandonner l’examen", () => {if(confirm("Abandonner cet examen ?")){stop();openEvaluations();}}));
+      heading(`Question ${index+1}/${questions.length}`, "p");
+      const clock = heading("", "h3");
+      clock.style.cssText = "color:#a52222;font-variant-numeric:tabular-nums;";
+      const progress = document.createElement("progress"); progress.max=seconds; progress.value=seconds; progress.style.width="100%"; root.appendChild(progress);
+      const q = questions[index];
+      heading(q.prompt,"h3");
+      let options = q.options;
+      if(typeof options === "string") {try {options=JSON.parse(options);} catch {options=[];}}
+      if(!Array.isArray(options)) options=[];
+      const deadline = Date.now()+seconds*1000;
+      let locked=false;
+      function advance(value) {
+        if(locked || !active()) return;
+        locked=true; clearInterval(timer);
+        answers[q.id] = Date.now() >= deadline ? -1 : value;
+        index++; showQuestion();
+      }
+      options.forEach((option,i)=>{
+        const btn=makeButton(String.fromCharCode(65+i)+". "+String(option),()=>advance(i));
+        btn.style.cssText="display:block;width:100%;text-align:left;margin:10px 0;white-space:normal;";
+        root.appendChild(btn);
+      });
+      function tick(){
+        if(!active()){stop();return;}
+        const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+        clock.textContent=`Temps restant : ${left} s`; progress.value=left;
+        if(left===0) advance(-1);
+      }
+      timer=setInterval(tick,100); tick();
+    }
+    showQuestion();
   }
 
   // RESULTATS ET CORRECTIONS
