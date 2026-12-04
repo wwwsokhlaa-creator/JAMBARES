@@ -31,5 +31,6 @@ jobs:
       - name: Deploy AKD IA
         run: |
           supabase functions deploy akd-chat \
-            --project-ref bjntikycmkojgthouadz \
-            --use-api
+            --remote=bjntikycmkojgthouadz \
+            --use-api \
+            --yes
