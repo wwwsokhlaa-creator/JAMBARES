@@ -630,6 +630,51 @@
     }
   }
 
+  // AKD IA : accès depuis les espaces JAMBARE
+  let akdUserId = null;
+
+  const akdGrid = modules.querySelector(".module-grid");
+  if (akdGrid && !document.getElementById("akd-module")) {
+    const card = document.createElement("article");
+    card.id = "akd-module";
+    card.className = "module";
+    const title = document.createElement("h3");
+    title.textContent = "AKD IA";
+    const description = document.createElement("p");
+    description.textContent = "ABDOUL KHADRE DIOP IA — Assistant pédagogique intelligent";
+    card.append(title, description);
+    akdGrid.appendChild(card);
+  }
+
+  async function openAKD() {
+    try {
+      const { data, error } = await client().auth.getSession();
+      if (error || !data?.session?.user) {
+        showMessage("Connecte-toi pour accéder à AKD IA.");
+        return;
+      }
+      if (!window.AKD || !window.AKDUI) {
+        alert("AKD IA indisponible. Actualise la page.");
+        return;
+      }
+      const id = data.session.user.id;
+      if (akdUserId && akdUserId !== id) {
+        location.reload();
+        return;
+      }
+      if (!content.hidden && content.querySelector("progress")) {
+        alert("Termine ou abandonne ton examen avant d’ouvrir AKD IA.");
+        return;
+      }
+      window.AKDUI.init(client());
+      akdUserId = id;
+      await window.AKDUI.open();
+    } catch (error) {
+      console.error("AKD IA :", error);
+      alert("Impossible d’ouvrir AKD IA.");
+    }
+  }
+
   // CLIC SUR LES ESPACES
   modules.addEventListener("click", event => {
     const card = event.target.closest(".module");
@@ -640,7 +685,9 @@
 
     const name = heading.textContent.trim();
 
-    if (name === "Formations") {
+    if (name === "AKD IA") {
+      openAKD();
+    } else if (name === "Formations") {
       openFormations();
     } else if (name === "Évaluations") {
       openEvaluations();
@@ -657,6 +704,12 @@
 
   // IDENTIFICATION DE L'UTILISATEUR
   async function updateUser(session) {
+    if (akdUserId && akdUserId !== session?.user?.id) {
+      const panel = document.getElementById("akd-panel");
+      if (panel) panel.hidden = true;
+      location.reload();
+      return;
+    }
     currentUser = session?.user || null;
     currentRole = null;
 
