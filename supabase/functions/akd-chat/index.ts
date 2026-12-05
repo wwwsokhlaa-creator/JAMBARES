@@ -102,6 +102,8 @@ Deno.serve(async (req) => {
   let userId = "";
   let requestId = "";
   let reserved = false;
+  let stage = "auth";
+  const started = Date.now();
 
   const refund = async () => {
     if (!reserved) return;
@@ -188,10 +190,12 @@ Deno.serve(async (req) => {
       }
       return reply({error:"REQUEST_PENDING", message:"Votre réponse est encore en cours. Consultez l’historique dans quelques instants."},409);
     };
+    stage = "replay";
     const existing = await replay();
     if (existing instanceof Response) return existing;
     if (existing === "pending") return await recover();
 
+    stage = "balance";
     const { data: balance, error: balanceError } =
       await client.rpc("akd_get_balance");
 
@@ -213,6 +217,7 @@ Deno.serve(async (req) => {
       }, 429);
     }
 
+    stage = "reservation";
     const { data: reservation, error: reserveError } =
       await admin.rpc("akd_reserve_question", {
         p_request_id: requestId,
@@ -233,6 +238,7 @@ Deno.serve(async (req) => {
 
     reserved = true;
 
+    stage = "history";
     const contents: any[] = [];
 
     if (conversationId) {
@@ -265,6 +271,7 @@ Deno.serve(async (req) => {
       parts: [{ text: question }],
     });
 
+    stage = "gemini_fetch";
     const response = await fetch(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
       {
@@ -273,7 +280,7 @@ Deno.serve(async (req) => {
           "Content-Type": "application/json",
           "x-goog-api-key": gemini,
         },
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(90000),
         body: JSON.stringify({
           systemInstruction: {
             parts: [{ text: SYSTEM }],
@@ -289,9 +296,11 @@ Deno.serve(async (req) => {
     );
 
     if (!response.ok) {
+      console.error("AKD_GEMINI_HTTP", response.status);
       throw new Error("GEMINI_ERROR");
     }
 
+    stage = "gemini_parse";
     const result = await response.json();
 
     const raw = result.candidates?.[0]
@@ -340,6 +349,7 @@ Deno.serve(async (req) => {
       throw new Error("INVALID_TOPIC");
     }
 
+    stage = "save";
     const { data: completed, error: completeError } =
       await admin.rpc("akd_complete_question_replay", {
         p_request_id: requestId,
@@ -357,6 +367,7 @@ Deno.serve(async (req) => {
 
     reserved = false;
 
+    stage = "final_balance";
     const { data: newBalance } =
       await client.rpc("akd_get_balance");
 
@@ -371,7 +382,13 @@ Deno.serve(async (req) => {
       balance: newBalance,
     });
 
-  } catch {
+  } catch (err) {
+    const known = ["REPLAY_ERROR", "BALANCE_ERROR", "RESERVATION_ERROR", "HISTORY_ERROR", "GEMINI_ERROR", "EMPTY_RESPONSE", "INVALID_RESPONSE", "INVALID_TOPIC", "SAVE_ERROR", "REFUND_PENDING"];
+    const code = err instanceof Error && known.includes(err.message)
+      ? err.message
+      : err instanceof Error && ["TimeoutError", "AbortError", "SyntaxError"].includes(err.name)
+        ? err.name : "UNEXPECTED_ERROR";
+    console.error("AKD_FAILURE", JSON.stringify({ stage, code, elapsed_ms: Date.now() - started }));
     let refundPending = false;
 
     if (reserved) {
@@ -379,6 +396,7 @@ Deno.serve(async (req) => {
         await refund();
       } catch {
         refundPending = true;
+        console.error("AKD_REFUND_PENDING");
       }
     }
 
