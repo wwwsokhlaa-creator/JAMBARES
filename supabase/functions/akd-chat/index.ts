@@ -152,6 +152,46 @@ Deno.serve(async (req) => {
       return reply({ error: "INVALID_REQUEST" }, 400);
     }
 
+    // Replay a completed request without charging again.
+    const replay = async () => {
+      const { data: row, error } = await admin
+        .from("akd_requests")
+        .select("status,conversation_id,response_snapshot")
+        .eq("id", requestId).eq("user_id", userId).maybeSingle();
+      if (error) throw new Error("REPLAY_ERROR");
+      if (!row) return null;
+      if (row.status === "completed" && row.response_snapshot) {
+        const saved = row.response_snapshot;
+        if (saved.question !== question) {
+          return reply({error: "REQUEST_ID_CONFLICT"}, 409);
+        }
+        return reply({success:true, assistant:ASSISTANT,
+          answer:saved.answer, topic:saved.topic,
+          conversation_id:row.conversation_id, request_id:requestId,
+          charged:true, replayed:true});
+      }
+      if (row.status === "completed") {
+        return reply({success:true, assistant:ASSISTANT,
+          answer:"La réponse est disponible dans votre historique.",
+          conversation_id:row.conversation_id, request_id:requestId,
+          charged:true, replayed:true});
+      }
+      if (["pending", "reserved"].includes(row.status)) return "pending";
+      return reply({error:"REQUEST_CLOSED", message:"Cette requête est terminée sans réponse. Vous pouvez poser une nouvelle question."},409);
+    };
+    const recover = async () => {
+      for (let i = 0; i < 12; i++) {
+        const existing = await replay();
+        if (existing instanceof Response) return existing;
+        if (existing === null) break;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      return reply({error:"REQUEST_PENDING", message:"Votre réponse est encore en cours. Consultez l’historique dans quelques instants."},409);
+    };
+    const existing = await replay();
+    if (existing instanceof Response) return existing;
+    if (existing === "pending") return await recover();
+
     const { data: balance, error: balanceError } =
       await client.rpc("akd_get_balance");
 
@@ -185,6 +225,7 @@ Deno.serve(async (req) => {
     }
 
     if (!reservation?.allowed) {
+      if (reservation?.reason === "DUPLICATE_REQUEST") return await recover();
       return reply({
         error: reservation?.reason || "ACCESS_DENIED",
       }, 409);
@@ -232,7 +273,7 @@ Deno.serve(async (req) => {
           "Content-Type": "application/json",
           "x-goog-api-key": gemini,
         },
-        signal: AbortSignal.timeout(90000),
+        signal: AbortSignal.timeout(45000),
         body: JSON.stringify({
           systemInstruction: {
             parts: [{ text: SYSTEM }],
@@ -240,7 +281,7 @@ Deno.serve(async (req) => {
           contents,
           generationConfig: {
             temperature: 0.3,
-            maxOutputTokens: 2048,
+            maxOutputTokens: 1536,
             responseMimeType: "application/json",
           },
         }),
@@ -300,7 +341,7 @@ Deno.serve(async (req) => {
     }
 
     const { data: completed, error: completeError } =
-      await admin.rpc("akd_complete_question", {
+      await admin.rpc("akd_complete_question_replay", {
         p_request_id: requestId,
         p_user_id: userId,
         p_question: question,
