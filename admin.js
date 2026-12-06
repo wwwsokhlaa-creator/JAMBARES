@@ -740,3 +740,201 @@
     initJambareAdmin(window.JAMBARE_AUTH_USER);
   }
 })();
+
+/* JAMBARE - Tableau de bord financier */
+
+(() => {
+    let version = 0;
+
+    const fields = [
+        ["revenue_today", "Recettes du jour", true],
+        ["revenue_month", "Recettes du mois", true],
+        ["revenue_year", "Recettes annuelles", true],
+        ["revenue_total", "Recettes totales", true],
+        ["revenue_wave", "Recettes Wave", true],
+        ["revenue_orange_money", "Recettes Orange Money", true],
+        ["active_subscriptions", "Abonnements actifs", false],
+        ["paid_transactions", "Paiements réussis", false],
+        ["pending_transactions", "Paiements en attente", false],
+        ["failed_transactions", "Paiements échoués", false],
+        ["cancelled_transactions", "Paiements annulés", false],
+        ["refunded_transactions", "Paiements remboursés", false]
+    ];
+
+    function installFinance() {
+        const admin = document.getElementById("jambare-admin");
+        const owner = document.getElementById("jambare-owner-name");
+
+        if (!admin || !owner) return;
+        if (document.getElementById("jambare-finance")) return;
+
+        const section = document.createElement("section");
+
+        section.id = "jambare-finance";
+
+        section.style.cssText = `
+            background:#10291f;
+            color:white;
+            border:1px solid #d4af37;
+            border-radius:14px;
+            padding:15px;
+            margin:20px 0;
+        `;
+
+        section.innerHTML = `
+            <h2 style="color:#d4af37;margin-top:0;">
+                JAMBARE FINANCES
+            </h2>
+
+            <p>Espace privé du propriétaire</p>
+
+            <button type="button" id="finance-refresh"
+                style="background:#d4af37;color:#10291f;
+                border:0;border-radius:9px;padding:13px;
+                width:100%;font-weight:bold;">
+                Afficher / actualiser les finances
+            </button>
+
+            <p id="finance-status" role="status">
+                Tableau de bord financier AKD IA
+            </p>
+
+            <div id="finance-grid"
+                style="display:grid;
+                grid-template-columns:repeat(2,minmax(0,1fr));
+                gap:10px;">
+            </div>
+
+            <p style="font-size:12px;color:#ccc;">
+                Montants des paiements validés,
+                hors frais et coûts de fonctionnement.
+                Fuseau horaire : Africa/Dakar.
+            </p>
+        `;
+
+        owner.insertAdjacentElement("afterend", section);
+
+        section.querySelector("#finance-refresh").onclick =
+            () => loadFinance(section);
+    }
+
+    async function loadFinance(section) {
+        const db = window.supabaseClient;
+        const button = section.querySelector("#finance-refresh");
+        const status = section.querySelector("#finance-status");
+        const grid = section.querySelector("#finance-grid");
+        const requestVersion = ++version;
+
+        button.disabled = true;
+        grid.replaceChildren();
+        status.textContent = "Chargement des finances...";
+
+        try {
+            if (!db) throw new Error("Connexion indisponible.");
+
+            const { data, error } = await db.rpc(
+                "akd_owner_finance"
+            );
+
+            if (requestVersion !== version ||
+                !section.isConnected) return;
+
+            if (error) throw error;
+            if (!data) throw new Error("Données indisponibles.");
+
+            fields.forEach(([key, label, money]) => {
+                const card = document.createElement("div");
+
+                card.style.cssText = `
+                    background:#203c2c;
+                    border-radius:10px;
+                    padding:12px;
+                    overflow-wrap:anywhere;
+                `;
+
+                if (key === "revenue_wave") {
+                    card.style.background = "#163d52";
+                }
+
+                if (key === "revenue_orange_money") {
+                    card.style.background = "#60371b";
+                }
+
+                const title = document.createElement("div");
+                title.textContent = label;
+                title.style.fontSize = "13px";
+
+                const value = document.createElement("strong");
+
+                value.style.cssText = `
+                    display:block;
+                    color:#d4af37;
+                    font-size:21px;
+                    margin-top:9px;
+                `;
+
+                const number = Number(data[key]);
+
+                value.textContent =
+                    data[key] != null && Number.isFinite(number)
+                    ? number.toLocaleString("fr-FR") +
+                      (money ? " FCFA" : "")
+                    : "Indisponible";
+
+                card.append(title, value);
+                grid.appendChild(card);
+            });
+
+            status.textContent = "Finances actualisées.";
+
+        } catch (error) {
+            if (requestVersion !== version) return;
+
+            grid.replaceChildren();
+
+            status.textContent =
+                "Accès refusé ou finances indisponibles.";
+
+            console.error("JAMBARE FINANCES :", error);
+
+        } finally {
+            if (requestVersion === version) {
+                button.disabled = false;
+            }
+        }
+    }
+
+    function startFinance() {
+        const observer = new MutationObserver(installFinance);
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        installFinance();
+
+        const db = window.supabaseClient;
+
+        if (db) {
+            db.auth.onAuthStateChange(() => {
+                version++;
+
+                const grid = document.getElementById("finance-grid");
+                const status = document.getElementById("finance-status");
+                const button = document.getElementById("finance-refresh");
+
+                if (grid) grid.replaceChildren();
+                if (status) status.textContent = "Actualisation nécessaire.";
+                if (button) button.disabled = false;
+            });
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", startFinance);
+    } else {
+        startFinance();
+    }
+})();
+
