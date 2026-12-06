@@ -2161,3 +2161,67 @@
   function start(){new MutationObserver(install).observe(document.body,{childList:true,subtree:true});install();}
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',start); else start();
 })();
+
+/* JAMBARE - Supervision des quotas AKD IA */
+(() => {
+  let bound, subscription, version = 0, busy = false, section;
+  const fmt = n => Number(n).toLocaleString('fr-FR');
+  const clear = () => {
+    version++; busy = false;
+    if (!section) return;
+    section.querySelector('.live-data').replaceChildren();
+    section.querySelector('.live-status').textContent = 'Actualisation nécessaire.';
+    section.querySelector('.live-refresh').disabled = false;
+    section.open = false;
+  };
+  function visible() {
+    return section?.isConnected && section.open && !document.hidden && section.getClientRects().length > 0;
+  }
+  async function load() {
+    if (!visible() || busy || !bound) return;
+    const s = section, v = ++version;
+    const area = s.querySelector('.live-data'), status = s.querySelector('.live-status'), button = s.querySelector('.live-refresh');
+    busy = true; button.disabled = true;
+    status.textContent = 'Actualisation…';
+    try {
+      const {data:d,error} = await bound.rpc('akd_owner_live_quotas');
+      if (v !== version || s !== section || !visible()) return;
+      if (error || !d?.success) throw Error('Accès refusé ou données indisponibles');
+      const rows = [ ['Requêtes / minute','minute_requests','minute_request_limit','minute_requests_remaining'], ['Tokens / minute','minute_tokens','minute_token_limit','minute_tokens_remaining'], ['Requêtes / jour','daily_requests','daily_request_limit','daily_requests_remaining'] ];
+      const threshold = Number(d.alert_threshold);
+      if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100 || rows.some(r => r.slice(1).some(k => d[k] == null || !Number.isFinite(Number(d[k])) || Number(d[k]) < 0) || Number(d[r[2]]) <= 0)) throw Error('Compteurs invalides');
+      area.replaceChildren();
+      const add = (tag,text,parent,css='') => { const e=document.createElement(tag); e.textContent=text; e.style.cssText=css; parent.append(e); return e; };
+      let warning=false;
+      for (const [label,used,limit,remaining] of rows) {
+        const pct=Number(d[used])/Number(d[limit])*100;
+        warning ||= pct>=threshold;
+        add('p',label+' : '+fmt(d[used])+' / '+fmt(d[limit]),area,'font-weight:bold;margin-bottom:5px');
+        const bar=add('div','',area,'height:10px;background:#385448;border-radius:8px;overflow:hidden');
+        add('div','',bar,'height:100%;width:'+Math.min(100,pct)+'%;background:'+(pct>=100?'#f87171':pct>=threshold?'#fbbf24':'#8de5a1'));
+        add('p',fmt(d[remaining])+' disponibles · '+pct.toLocaleString('fr-FR',{maximumFractionDigits:1})+' % utilisé',area,'font-size:13px');
+      }
+      add('strong',d.quota_saturated?'Plafond atteint':warning?'Seuil d’alerte atteint':'Quotas non saturés',area,'color:'+(d.quota_saturated?'#f87171':warning?'#fbbf24':'#8de5a1'));
+      add('p','Mode configuré : '+(d.billing_mode==='free'?'Gratuit':d.billing_mode==='paid'?'Payant':'Inconnu')+' | Blocage automatique : '+(d.auto_block===true?'Activé':'Non confirmé')+' | Alerte : '+fmt(threshold)+' %',area);
+      status.textContent='Actualisé : '+new Date(d.checked_at).toLocaleString('fr-FR',{timeZone:'Africa/Dakar'});
+    } catch(e) {
+      if(v===version && s===section) {area.replaceChildren();status.textContent='Accès refusé ou statistiques indisponibles.';}
+    } finally {if(v===version){busy=false;button.disabled=false;}}
+  }
+  function install() {
+    const db=window.supabaseClient;
+    if(db && db!==bound){subscription?.unsubscribe();clear();bound=db;subscription=db.auth.onAuthStateChange(clear).data.subscription;}
+    const owner=document.getElementById('jambare-owner-name');
+    if(!owner || document.getElementById('akd-live-quotas')) return;
+    clear();
+    section=document.createElement('details'); section.id='akd-live-quotas';
+    section.style.cssText='background:#10291f;color:white;border:1px solid #d4af37;border-radius:14px;padding:15px;margin:20px 0';
+    section.innerHTML='<summary style="color:#d4af37;font-weight:bold;cursor:pointer;font-size:19px">SUPERVISION AKD IA</summary><p>Quotas internes · espace propriétaire</p><button type="button" class="live-refresh" style="background:#d4af37;color:#10291f;border:0;border-radius:9px;padding:13px;width:100%;font-weight:bold">Actualiser les quotas</button><p class="live-status" role="status">Ouvrez pour afficher les compteurs.</p><div class="live-data"></div><p style="font-size:12px;color:#ddd">Actualisation toutes les 10 secondes lorsque ce panneau est ouvert et visible. Réservations internes sur 60 secondes, non mesurées directement par Google. Les budgets figurent dans le tableau financier. Une capacité restante ne garantit pas une nouvelle requête autorisée.</p>';
+    owner.insertAdjacentElement('afterend',section);
+    const s=section;
+    s.querySelector('.live-refresh').onclick=load;
+    s.addEventListener('toggle',()=>{if(s!==section)return;if(s.open)load();else {version++;busy=false;s.querySelector('.live-data').replaceChildren();s.querySelector('.live-refresh').disabled=false;}});
+  }
+  function start(){new MutationObserver(install).observe(document.body,{childList:true,subtree:true});install();setInterval(()=>{if(visible())load();},10000);document.addEventListener('visibilitychange',()=>{if(visible())load();});}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();
+})();
