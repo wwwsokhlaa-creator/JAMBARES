@@ -2225,3 +2225,554 @@
   function start(){new MutationObserver(install).observe(document.body,{childList:true,subtree:true});install();setInterval(()=>{if(visible())load();},10000);document.addEventListener('visibilitychange',()=>{if(visible())load();});}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();
 })();
+
+/* JAMBARE - Centre de surveillance des incidents AKD IA */
+
+(() => {
+  "use strict";
+
+  const ID = "akd-incident-center";
+  let section = null;
+  let bound = null;
+  let subscription = null;
+  let snapshot = null;
+  let version = 0;
+  let busy = false;
+
+  const metrics = [
+    ["total", "Total des incidents"],
+    ["open", "Incidents ouverts"],
+    ["critical", "Incidents critiques ouverts"],
+    ["resolved", "Incidents résolus"],
+    ["refunded", "Incidents avec remboursement"],
+    ["last_24h", "Dernières 24 heures"]
+  ];
+
+  const types = {
+    GEMINI_TIMEOUT: "Délai Gemini dépassé",
+    GEMINI_UNAVAILABLE: "Gemini indisponible",
+    INVALID_AI_RESPONSE: "Réponse IA invalide",
+    RESERVATION_ERROR: "Erreur de réservation",
+    SAVE_ERROR: "Erreur de sauvegarde",
+    API_BUDGET_ERROR: "Erreur de budget API",
+    API_FINALIZATION_ERROR: "Erreur financière API",
+    REFUND_ERROR: "Erreur de remboursement",
+    STUCK_REQUEST: "Requête bloquée",
+    STALE_API_USAGE: "Réservation API abandonnée",
+    RECOVERY_ERROR: "Erreur de récupération",
+    TECHNICAL_ERROR: "Erreur technique"
+  };
+
+  const severities = {
+    info: "Information",
+    warning: "Avertissement",
+    critical: "Critique"
+  };
+
+  const statuses = {
+    open: "Ouvert",
+    resolved: "Résolu"
+  };
+
+  function add(tag, text, parent, css = "") {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.style.cssText = css;
+    parent.appendChild(el);
+    return el;
+  }
+
+  function formatDate(value) {
+    if (!value) return "Non renseignée";
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+      return "Date indisponible";
+    }
+
+    return date.toLocaleString("fr-FR", {
+      timeZone: "Africa/Dakar"
+    });
+  }
+
+  function formatNumber(value) {
+    if (value == null ||
+        !Number.isFinite(Number(value))) {
+      return "Indisponible";
+    }
+
+    return Number(value).toLocaleString("fr-FR");
+  }
+
+  function visible() {
+    return !!(
+      section?.isConnected &&
+      section.open &&
+      !document.hidden &&
+      section.getClientRects().length > 0
+    );
+  }
+
+  function clear(close = true) {
+    version++;
+    busy = false;
+    snapshot = null;
+
+    if (!section) return;
+
+    section.querySelector(".incident-stats")
+      .replaceChildren();
+
+    section.querySelector(".incident-list")
+      .replaceChildren();
+
+    section.querySelector(".incident-alert")
+      .replaceChildren();
+
+    section.querySelector(".incident-refresh")
+      .disabled = false;
+
+    section.querySelector(".incident-status")
+      .textContent = "Actualisation nécessaire.";
+
+    if (close) section.open = false;
+  }
+
+  function renderList() {
+    if (!section || !snapshot || !visible()) return;
+
+    const list = section.querySelector(".incident-list");
+
+    const severity = section.querySelector(
+      ".incident-severity"
+    ).value;
+
+    const state = section.querySelector(
+      ".incident-state"
+    ).value;
+
+    list.replaceChildren();
+
+    const incidents = snapshot.incidents.filter(item =>
+      (!severity || item.severity === severity) &&
+      (!state || item.status === state)
+    );
+
+    add(
+      "p",
+      incidents.length + " incident(s) affiché(s)",
+      list,
+      "color:#ddd;font-size:13px"
+    );
+
+    if (!incidents.length) {
+      add(
+        "p",
+        "Aucun incident correspondant aux filtres.",
+        list,
+        "background:#203c2c;padding:22px;" +
+        "border-radius:10px;text-align:center;" +
+        "color:#8de5a1"
+      );
+      return;
+    }
+
+    for (const item of incidents) {
+      const color = item.severity === "critical"
+        ? "#f87171"
+        : item.severity === "warning"
+          ? "#fbbf24"
+          : "#8de5a1";
+
+      const card = add(
+        "article",
+        "",
+        list,
+        "background:#203c2c;padding:14px;" +
+        "border-radius:10px;margin:12px 0;" +
+        "overflow-wrap:anywhere;" +
+        "border-left:4px solid " + color
+      );
+
+      add(
+        "h3",
+        types[item.incident_type] ||
+          item.incident_type ||
+          "Incident technique",
+        card,
+        "color:" + color + ";margin-top:0"
+      );
+
+      const rows = [
+        [
+          "Gravité",
+          severities[item.severity] || item.severity
+        ],
+        [
+          "Statut",
+          statuses[item.status] || item.status
+        ],
+        ["Code", item.error_code],
+        [
+          "Crédit remboursé",
+          item.credit_refunded === true
+            ? "Oui"
+            : item.credit_refunded === false
+              ? "Non"
+              : "Non confirmé"
+        ],
+        ["Détection", formatDate(item.created_at)],
+        ["Résolution", formatDate(item.resolved_at)],
+        ["Requête", item.request_id],
+        ["Identifiant", item.id]
+      ];
+
+      for (const [label, value] of rows) {
+        add(
+          "p",
+          label + " : " + (value ?? "Non renseigné"),
+          card,
+          "font-size:13px;margin:7px 0"
+        );
+      }
+    }
+  }
+
+  function render() {
+    if (!section || !snapshot || !visible()) return;
+
+    const stats = section.querySelector(".incident-stats");
+    const alert = section.querySelector(".incident-alert");
+
+    stats.replaceChildren();
+    alert.replaceChildren();
+
+    for (const [key, label] of metrics) {
+      const card = add(
+        "div",
+        "",
+        stats,
+        "background:#203c2c;padding:12px;" +
+        "border-radius:10px;overflow-wrap:anywhere"
+      );
+
+      add("div", label, card, "font-size:13px");
+
+      const value = snapshot.statistics[key];
+
+      const color =
+        key === "critical" && Number(value) > 0
+          ? "#f87171"
+          : key === "open" && Number(value) > 0
+            ? "#fbbf24"
+            : "#d4af37";
+
+      add(
+        "strong",
+        formatNumber(value),
+        card,
+        "display:block;font-size:24px;" +
+        "margin-top:8px;color:" + color
+      );
+    }
+
+    const critical = Number(snapshot.statistics.critical);
+    const open = Number(snapshot.statistics.open);
+
+    if (critical > 0) {
+      add(
+        "strong",
+        "ALERTE : incidents critiques à examiner.",
+        alert,
+        "display:block;color:#f87171;padding:12px 0"
+      );
+    } else if (open > 0) {
+      add(
+        "strong",
+        "Des incidents nécessitent votre attention.",
+        alert,
+        "display:block;color:#fbbf24;padding:12px 0"
+      );
+    } else if (
+      snapshot.statistics.open != null &&
+      open === 0
+    ) {
+      add(
+        "strong",
+        "Aucun incident ouvert enregistré.",
+        alert,
+        "display:block;color:#8de5a1;padding:12px 0"
+      );
+    } else {
+      add(
+        "p",
+        "État des incidents indisponible.",
+        alert
+      );
+    }
+
+    renderList();
+  }
+
+  async function load() {
+    if (!visible() || busy || !bound) return;
+
+    const s = section;
+    const db = bound;
+    const v = ++version;
+
+    const button = s.querySelector(".incident-refresh");
+    const status = s.querySelector(".incident-status");
+
+    busy = true;
+    button.disabled = true;
+    status.textContent = "Actualisation…";
+
+    try {
+      const { data, error } = await db.rpc(
+        "akd_owner_incidents"
+      );
+
+      if (
+        v !== version ||
+        s !== section ||
+        db !== bound ||
+        !visible()
+      ) return;
+
+      if (
+        error ||
+        !data?.success ||
+        !data.statistics ||
+        !Array.isArray(data.incidents)
+      ) {
+        throw new Error("Données indisponibles");
+      }
+
+      snapshot = data;
+
+      render();
+
+      status.textContent =
+        "Dernière actualisation : " +
+        formatDate(new Date());
+
+    } catch {
+      if (v !== version || s !== section) return;
+
+      snapshot = null;
+
+      s.querySelector(".incident-stats")
+        .replaceChildren();
+
+      s.querySelector(".incident-list")
+        .replaceChildren();
+
+      s.querySelector(".incident-alert")
+        .replaceChildren();
+
+      status.textContent =
+        "Accès refusé ou registre indisponible.";
+
+    } finally {
+      if (v === version && s === section) {
+        busy = false;
+        button.disabled = false;
+      }
+    }
+  }
+
+  function install() {
+    const db = window.supabaseClient;
+
+    if (db && db !== bound) {
+      subscription?.unsubscribe();
+      clear();
+
+      bound = db;
+
+      subscription = db.auth.onAuthStateChange(
+        (event) => {
+          if (
+            event === "SIGNED_OUT" ||
+            event === "SIGNED_IN" ||
+            event === "USER_UPDATED" ||
+            event === "INITIAL_SESSION"
+          ) {
+            clear();
+          }
+        }
+      ).data.subscription;
+    }
+
+    const anchor = document.getElementById(
+      "akd-live-quotas"
+    );
+
+    if (!anchor) return;
+    if (document.getElementById(ID)) return;
+
+    clear();
+
+    section = document.createElement("details");
+    section.id = ID;
+
+    section.style.cssText = `
+      background:#10291f;
+      color:white;
+      border:1px solid #d4af37;
+      border-radius:14px;
+      padding:15px;
+      margin:20px 0;
+    `;
+
+    section.innerHTML = `
+      <summary style="color:#d4af37;
+        font-size:19px;font-weight:bold;cursor:pointer;">
+        CENTRE DE SURVEILLANCE AKD IA
+      </summary>
+
+      <p>Espace privé du propriétaire</p>
+
+      <button type="button"
+        class="incident-refresh"
+        style="background:#d4af37;color:#10291f;
+        border:0;border-radius:9px;padding:13px;
+        width:100%;font-weight:bold;">
+        Actualiser les incidents
+      </button>
+
+      <p class="incident-status" role="status">
+        Ouvrez le panneau pour consulter le registre.
+      </p>
+
+      <div class="incident-stats"
+        style="display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr));
+        gap:10px;">
+      </div>
+
+      <div class="incident-alert"></div>
+
+      <hr>
+
+      <h3 style="color:#d4af37;">
+        SURVEILLANCE AUTOMATIQUE
+      </h3>
+
+      <p>Récupération des crédits :
+        programmée toutes les minutes.</p>
+
+      <p>Récupération des réservations API :
+        programmée toutes les minutes.</p>
+
+      <p style="font-size:12px;color:#ccc;">
+        État réel des tâches à vérifier dans Supabase.
+        Ce panneau ne contrôle pas leur exécution.
+      </p>
+
+      <hr>
+
+      <h3 style="color:#d4af37;">
+        REGISTRE DES INCIDENTS
+      </h3>
+
+      <label>Gravité
+        <select class="incident-severity"
+          style="display:block;width:100%;
+          padding:12px;margin:8px 0;">
+          <option value="">Toutes les gravités</option>
+          <option value="critical">Critiques</option>
+          <option value="warning">Avertissements</option>
+          <option value="info">Informations</option>
+        </select>
+      </label>
+
+      <label>Statut
+        <select class="incident-state"
+          style="display:block;width:100%;
+          padding:12px;margin:8px 0;">
+          <option value="">Tous les statuts</option>
+          <option value="open">Ouverts</option>
+          <option value="resolved">Résolus</option>
+        </select>
+      </label>
+
+      <div class="incident-list"></div>
+
+      <p style="font-size:12px;color:#ccc;">
+        Actualisation automatique toutes les
+        10 secondes lorsque le panneau est ouvert
+        et visible. Filtres appliqués aux 100 derniers
+        incidents. Les compteurs concernent
+        l'ensemble du registre.
+        Les remboursements comptabilisés sont
+        des incidents associés à un remboursement,
+        et non des crédits distincts.
+        Consultation uniquement.
+        Fuseau horaire : Africa/Dakar.
+      </p>
+    `;
+
+    anchor.insertAdjacentElement("afterend", section);
+
+    const s = section;
+
+    s.querySelector(".incident-refresh")
+      .onclick = load;
+
+    s.querySelector(".incident-severity")
+      .onchange = renderList;
+
+    s.querySelector(".incident-state")
+      .onchange = renderList;
+
+    s.addEventListener("toggle", () => {
+      if (s !== section) return;
+
+      if (s.open) {
+        load();
+      } else {
+        clear(false);
+      }
+    });
+  }
+
+  function start() {
+    new MutationObserver(install).observe(
+      document.body,
+      {
+        childList: true,
+        subtree: true
+      }
+    );
+
+    install();
+
+    setInterval(() => {
+      if (visible()) load();
+    }, 10000);
+
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.hidden) {
+          clear(false);
+        } else if (visible()) {
+          load();
+        }
+      }
+    );
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener(
+      "DOMContentLoaded",
+      start
+    );
+  } else {
+    start();
+  }
+})();
+
