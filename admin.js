@@ -1248,3 +1248,408 @@
     }
 })();
 
+/* JAMBARE - Gestion des abonnes AKD IA */
+
+(() => {
+    const pageSize = 50;
+    let offset = 0;
+    let version = 0;
+
+    const stats = [
+        ["total_subscribers", "Abonnés distincts"],
+        ["total_subscriptions", "Total des abonnements"],
+        ["active", "Abonnements actifs"],
+        ["expired", "Abonnements expirés"],
+        ["exhausted", "Crédits épuisés"],
+        ["cancelled", "Abonnements annulés"],
+        ["pending", "Abonnements en attente"],
+        ["scheduled", "Abonnements programmés"],
+        ["questions_remaining", "Crédits disponibles"]
+    ];
+
+    const statuses = {
+        active: "Actif",
+        expired: "Expiré",
+        exhausted: "Crédits épuisés",
+        cancelled: "Annulé",
+        pending: "En attente",
+        scheduled: "Programmé"
+    };
+
+    function installSubscribers() {
+        const history = document.getElementById(
+            "finance-history"
+        );
+
+        if (!history) return;
+
+        if (document.getElementById(
+            "finance-subscribers"
+        )) return;
+
+        const section = document.createElement("section");
+
+        section.id = "finance-subscribers";
+
+        section.style.cssText = `
+            background:#10291f;
+            color:white;
+            border:1px solid #d4af37;
+            border-radius:14px;
+            padding:15px;
+            margin:20px 0;
+        `;
+
+        section.innerHTML = `
+            <h2 style="color:#d4af37;">
+                GESTION DES ABONNÉS
+            </h2>
+
+            <p>Abonnements et pass AKD IA</p>
+
+            <div id="subscriber-stats"
+                style="display:grid;
+                grid-template-columns:repeat(2,minmax(0,1fr));
+                gap:10px;margin-bottom:20px;">
+            </div>
+
+            <label for="subscriber-status">
+                Statut de l'abonnement
+            </label>
+
+            <select id="subscriber-status"
+                style="width:100%;padding:12px;margin:10px 0;">
+                <option value="">Tous les abonnements</option>
+                <option value="active">Actifs</option>
+                <option value="expired">Expirés</option>
+                <option value="exhausted">Crédits épuisés</option>
+                <option value="cancelled">Annulés</option>
+                <option value="pending">En attente</option>
+                <option value="scheduled">Programmés</option>
+            </select>
+
+            <button type="button" id="subscriber-refresh"
+                style="background:#d4af37;color:#10291f;
+                border:0;border-radius:9px;padding:13px;
+                width:100%;font-weight:bold;">
+                Afficher / actualiser les abonnés
+            </button>
+
+            <p id="subscriber-message" role="status">
+                Gestion privée des abonnements
+            </p>
+
+            <div id="subscriber-list"></div>
+
+            <div style="display:flex;gap:10px;
+                justify-content:space-between;margin-top:15px;">
+
+                <button type="button"
+                    id="subscriber-prev" disabled>
+                    Précédent
+                </button>
+
+                <button type="button"
+                    id="subscriber-next" disabled>
+                    Suivant
+                </button>
+
+            </div>
+
+            <p style="font-size:12px;color:#ccc;">
+                Accès réservé au propriétaire.
+                Consultation uniquement.
+            </p>
+        `;
+
+        history.insertAdjacentElement("afterend", section);
+
+        const $ = id => section.querySelector("#" + id);
+
+        $("subscriber-refresh").onclick = () => {
+            offset = 0;
+            loadSubscribers(section);
+        };
+
+        $("subscriber-status").onchange = () => {
+            offset = 0;
+            loadSubscribers(section);
+        };
+
+        $("subscriber-prev").onclick = () => {
+            offset = Math.max(0, offset - pageSize);
+            loadSubscribers(section);
+        };
+
+        $("subscriber-next").onclick = () => {
+            offset += pageSize;
+            loadSubscribers(section);
+        };
+    }
+
+    function formatDate(value) {
+        if (!value) return "Non renseignée";
+
+        return new Date(value).toLocaleString("fr-FR", {
+            timeZone: "Africa/Dakar"
+        });
+    }
+
+    function formatNumber(value) {
+        if (value == null) return "Indisponible";
+
+        const number = Number(value);
+
+        return Number.isFinite(number)
+            ? number.toLocaleString("fr-FR")
+            : "Indisponible";
+    }
+
+    async function loadSubscribers(section) {
+        const $ = id => section.querySelector("#" + id);
+
+        const list = $("subscriber-list");
+        const summary = $("subscriber-stats");
+        const message = $("subscriber-message");
+
+        const requestVersion = ++version;
+
+        list.replaceChildren();
+        summary.replaceChildren();
+
+        message.textContent = "Chargement...";
+
+        $("subscriber-refresh").disabled = true;
+        $("subscriber-prev").disabled = true;
+        $("subscriber-next").disabled = true;
+
+        try {
+            const db = window.supabaseClient;
+
+            if (!db) {
+                throw new Error("Connexion indisponible.");
+            }
+
+            const { data, error } = await db.rpc(
+                "akd_owner_subscribers",
+                {
+                    p_status:
+                        $("subscriber-status").value || null,
+                    p_limit: pageSize,
+                    p_offset: offset
+                }
+            );
+
+            if (requestVersion !== version ||
+                !section.isConnected) return;
+
+            if (error) throw error;
+
+            if (!data || !data.statistics ||
+                !Array.isArray(data.subscribers)) {
+                throw new Error("Données indisponibles.");
+            }
+
+            stats.forEach(([key, label]) => {
+                const card = document.createElement("div");
+
+                card.style.cssText = `
+                    background:#203c2c;
+                    border-radius:10px;
+                    padding:12px;
+                    overflow-wrap:anywhere;
+                `;
+
+                const title = document.createElement("div");
+                title.textContent = label;
+                title.style.fontSize = "13px";
+
+                const value = document.createElement("strong");
+
+                value.style.cssText = `
+                    display:block;
+                    color:#d4af37;
+                    font-size:23px;
+                    margin-top:8px;
+                `;
+
+                value.textContent =
+                    formatNumber(data.statistics[key]);
+
+                card.append(title, value);
+                summary.appendChild(card);
+            });
+
+            const total = Number(data.total || 0);
+
+            message.textContent =
+                total + " abonnement(s) trouvé(s)";
+
+            if (!data.subscribers.length) {
+                const empty = document.createElement("p");
+
+                empty.textContent =
+                    "Aucun abonnement trouvé.";
+
+                empty.style.cssText =
+                    "text-align:center;padding:25px;";
+
+                list.appendChild(empty);
+            }
+
+            data.subscribers.forEach(item => {
+                const card = document.createElement("article");
+
+                card.style.cssText = `
+                    background:#203c2c;
+                    padding:15px;
+                    margin:12px 0;
+                    border-radius:10px;
+                    overflow-wrap:anywhere;
+                `;
+
+                const name = document.createElement("h3");
+
+                name.textContent =
+                    item.full_name || "Abonné non renseigné";
+
+                name.style.color = "#d4af37";
+
+                card.appendChild(name);
+
+                const rows = [
+                    ["Nom de guerre", item.nom_guerre],
+                    ["Offre", item.plan_name],
+                    ["Statut", statuses[item.status] || item.status],
+                    ["Montant payé",
+                        formatNumber(item.price_paid_fcfa) + " FCFA"],
+                    ["Questions achetées", item.questions_total],
+                    ["Questions utilisées", item.questions_used],
+                    ["Questions restantes", item.questions_remaining],
+                    ["Questions disponibles", item.available_questions],
+                    ["Début", formatDate(item.starts_at)],
+                    ["Expiration", formatDate(item.expires_at)],
+                    ["Souscription", formatDate(item.created_at)]
+                ];
+
+                rows.forEach(([label, value]) => {
+                    const line = document.createElement("p");
+
+                    line.style.cssText =
+                        "font-size:14px;margin:7px 0;";
+
+                    line.textContent =
+                        label + " : " +
+                        (value ?? "Non renseigné");
+
+                    card.appendChild(line);
+                });
+
+                const totalQuestions =
+                    Number(item.questions_total);
+
+                const usedQuestions =
+                    Number(item.questions_used);
+
+                const percentage = totalQuestions > 0
+                    ? Math.min(100, Math.max(
+                        0, usedQuestions / totalQuestions * 100
+                    ))
+                    : 0;
+
+                const progress = document.createElement("div");
+
+                progress.style.cssText = `
+                    height:9px;
+                    background:#10291f;
+                    border-radius:10px;
+                    margin-top:12px;
+                    overflow:hidden;
+                `;
+
+                const fill = document.createElement("div");
+
+                fill.style.cssText = `
+                    height:100%;
+                    background:#d4af37;
+                    width:${percentage}%;
+                `;
+
+                progress.appendChild(fill);
+                card.appendChild(progress);
+                list.appendChild(card);
+            });
+
+            $("subscriber-prev").disabled = offset === 0;
+
+            $("subscriber-next").disabled =
+                offset + pageSize >= total;
+
+        } catch (error) {
+            if (requestVersion !== version) return;
+
+            list.replaceChildren();
+            summary.replaceChildren();
+
+            message.textContent =
+                "Accès refusé ou abonnements indisponibles.";
+
+            console.error("JAMBARE ABONNES :", error);
+
+        } finally {
+            if (requestVersion === version) {
+                $("subscriber-refresh").disabled = false;
+            }
+        }
+    }
+
+    function startSubscribers() {
+        const observer =
+            new MutationObserver(installSubscribers);
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        installSubscribers();
+
+        const db = window.supabaseClient;
+
+        if (db) {
+            db.auth.onAuthStateChange(() => {
+                version++;
+                offset = 0;
+
+                const section = document.getElementById(
+                    "finance-subscribers"
+                );
+
+                if (!section) return;
+
+                const $ = id =>
+                    section.querySelector("#" + id);
+
+                $("subscriber-list").replaceChildren();
+                $("subscriber-stats").replaceChildren();
+
+                $("subscriber-message").textContent =
+                    "Actualisation nécessaire.";
+
+                $("subscriber-prev").disabled = true;
+                $("subscriber-next").disabled = true;
+                $("subscriber-refresh").disabled = false;
+            });
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded", startSubscribers
+        );
+    } else {
+        startSubscribers();
+    }
+})();
+
+
