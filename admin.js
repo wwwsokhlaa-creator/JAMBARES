@@ -938,3 +938,313 @@
     }
 })();
 
+
+/* JAMBARE - Historique des transactions */
+
+(() => {
+    const pageSize = 50;
+    let offset = 0;
+    let version = 0;
+
+    function installHistory() {
+        const finance = document.getElementById("jambare-finance");
+
+        if (!finance) return;
+        if (document.getElementById("finance-history")) return;
+
+        const section = document.createElement("section");
+
+        section.id = "finance-history";
+
+        section.style.cssText = `
+            background:#10291f;
+            color:white;
+            border:1px solid #d4af37;
+            border-radius:14px;
+            padding:15px;
+            margin:20px 0;
+        `;
+
+        section.innerHTML = `
+            <h2 style="color:#d4af37;">
+                HISTORIQUE DES TRANSACTIONS
+            </h2>
+
+            <label>Statut du paiement</label>
+
+            <select id="transaction-status"
+                style="width:100%;padding:12px;margin:8px 0;">
+                <option value="">Tous les statuts</option>
+                <option value="paid">Réussi</option>
+                <option value="pending">En attente</option>
+                <option value="failed">Échoué</option>
+                <option value="cancelled">Annulé</option>
+                <option value="refunded">Remboursé</option>
+            </select>
+
+            <label>Moyen de paiement</label>
+
+            <select id="transaction-method"
+                style="width:100%;padding:12px;margin:8px 0;">
+                <option value="">Tous les moyens</option>
+                <option value="wave">Wave</option>
+                <option value="orange_money">Orange Money</option>
+                <option value="free_money">Free Money</option>
+                <option value="card">Carte bancaire</option>
+            </select>
+
+            <button type="button" id="transaction-refresh"
+                style="background:#d4af37;color:#10291f;
+                border:0;border-radius:9px;padding:13px;
+                width:100%;font-weight:bold;">
+                Afficher les transactions
+            </button>
+
+            <p id="transaction-message" role="status">
+                Historique financier privé
+            </p>
+
+            <div id="transaction-list"></div>
+
+            <div style="display:flex;gap:10px;
+                justify-content:space-between;margin-top:15px;">
+
+                <button type="button" id="transaction-prev" disabled>
+                    Précédent
+                </button>
+
+                <button type="button" id="transaction-next" disabled>
+                    Suivant
+                </button>
+
+            </div>
+
+            <p style="font-size:12px;color:#ccc;">
+                Accès réservé au propriétaire.
+                Consultation uniquement.
+            </p>
+        `;
+
+        finance.insertAdjacentElement("afterend", section);
+
+        const $ = id => section.querySelector("#" + id);
+
+        $("transaction-refresh").onclick = () => {
+            offset = 0;
+            loadHistory(section);
+        };
+
+        $("transaction-prev").onclick = () => {
+            offset = Math.max(0, offset - pageSize);
+            loadHistory(section);
+        };
+
+        $("transaction-next").onclick = () => {
+            offset += pageSize;
+            loadHistory(section);
+        };
+
+        ["transaction-status", "transaction-method"]
+            .forEach(id => {
+                $(id).onchange = () => {
+                    offset = 0;
+                    loadHistory(section);
+                };
+            });
+    }
+
+    function formatDate(value) {
+        if (!value) return "Non renseignée";
+
+        return new Date(value).toLocaleString("fr-FR", {
+            timeZone: "Africa/Dakar"
+        });
+    }
+
+    async function loadHistory(section) {
+        const $ = id => section.querySelector("#" + id);
+        const list = $("transaction-list");
+        const message = $("transaction-message");
+        const requestVersion = ++version;
+
+        list.replaceChildren();
+
+        message.textContent = "Chargement...";
+        $("transaction-refresh").disabled = true;
+        $("transaction-prev").disabled = true;
+        $("transaction-next").disabled = true;
+
+        try {
+            const db = window.supabaseClient;
+
+            if (!db) throw new Error("Connexion indisponible.");
+
+            const { data, error } = await db.rpc(
+                "akd_owner_transactions",
+                {
+                    p_status: $("transaction-status").value || null,
+                    p_method: $("transaction-method").value || null,
+                    p_limit: pageSize,
+                    p_offset: offset
+                }
+            );
+
+            if (requestVersion !== version ||
+                !section.isConnected) return;
+
+            if (error) throw error;
+
+            if (!data || !Array.isArray(data.transactions)) {
+                throw new Error("Données indisponibles.");
+            }
+
+            const transactions = data.transactions;
+            const total = Number(data.total || 0);
+
+            message.textContent = total + " transaction(s)";
+
+            if (!transactions.length) {
+                const empty = document.createElement("p");
+                empty.textContent = "Aucune transaction trouvée.";
+                empty.style.textAlign = "center";
+                empty.style.padding = "25px";
+                list.appendChild(empty);
+            }
+
+            const statuses = {
+                paid: "Réussi",
+                pending: "En attente",
+                failed: "Échoué",
+                cancelled: "Annulé",
+                refunded: "Remboursé"
+            };
+
+            const methods = {
+                wave: "Wave",
+                orange_money: "Orange Money",
+                free_money: "Free Money",
+                card: "Carte bancaire"
+            };
+
+            transactions.forEach(item => {
+                const card = document.createElement("article");
+
+                card.style.cssText = `
+                    background:#203c2c;
+                    padding:15px;
+                    margin:12px 0;
+                    border-radius:10px;
+                    overflow-wrap:anywhere;
+                `;
+
+                const amount = document.createElement("h2");
+
+                amount.style.color = "#d4af37";
+
+                amount.textContent =
+                    Number(item.amount_fcfa)
+                    .toLocaleString("fr-FR") + " FCFA";
+
+                card.appendChild(amount);
+
+                const rows = [
+                    ["Abonné", item.full_name],
+                    ["Nom de guerre", item.nom_guerre],
+                    ["Offre", item.plan_name],
+                    ["Paiement", methods[item.payment_method]],
+                    ["Statut", statuses[item.status]],
+                    ["Crédits achetés", item.questions_purchased],
+                    ["Durée (heures)", item.duration_hours],
+                    ["Création", formatDate(item.created_at)],
+                    ["Paiement effectué", formatDate(item.paid_at)],
+                    ["Référence", item.provider_reference],
+                    ["Identifiant", item.id]
+                ];
+
+                rows.forEach(([label, value]) => {
+                    const line = document.createElement("p");
+
+                    line.style.cssText =
+                        "font-size:14px;margin:7px 0;";
+
+                    line.textContent =
+                        label + " : " +
+                        (value ?? "Non renseigné");
+
+                    card.appendChild(line);
+                });
+
+                list.appendChild(card);
+            });
+
+            $("transaction-prev").disabled = offset === 0;
+
+            $("transaction-next").disabled =
+                offset + pageSize >= total;
+
+        } catch (error) {
+            if (requestVersion !== version) return;
+
+            list.replaceChildren();
+
+            message.textContent =
+                "Accès refusé ou historique indisponible.";
+
+            console.error("JAMBARE TRANSACTIONS :", error);
+
+        } finally {
+            if (requestVersion === version) {
+                $("transaction-refresh").disabled = false;
+            }
+        }
+    }
+
+    function startHistory() {
+        const observer = new MutationObserver(installHistory);
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        installHistory();
+
+        const db = window.supabaseClient;
+
+        if (db) {
+            db.auth.onAuthStateChange(() => {
+                version++;
+                offset = 0;
+
+                const section =
+                    document.getElementById("finance-history");
+
+                if (!section) return;
+
+                section.querySelector("#transaction-list")
+                    .replaceChildren();
+
+                section.querySelector("#transaction-message")
+                    .textContent = "Actualisation nécessaire.";
+
+                section.querySelector("#transaction-prev")
+                    .disabled = true;
+
+                section.querySelector("#transaction-next")
+                    .disabled = true;
+
+                section.querySelector("#transaction-refresh")
+                    .disabled = false;
+            });
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded", startHistory
+        );
+    } else {
+        startHistory();
+    }
+})();
+
