@@ -2775,4 +2775,423 @@
     start();
   }
 })();
+/* JAMBARE - Surveillance réelle des tâches automatiques */
+
+(() => {
+  "use strict";
+
+  const ID = "akd-cron-monitor";
+  let panel = null;
+  let section = null;
+  let db = null;
+  let subscription = null;
+  let version = 0;
+  let busy = false;
+
+  const jobs = [
+    [
+      "akd-recover-requests",
+      "Récupération automatique des crédits"
+    ],
+    [
+      "akd-recover-api-usage",
+      "Récupération des réservations API"
+    ]
+  ];
+
+  function add(tag, text, parent, css = "") {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.style.cssText = css;
+    parent.appendChild(el);
+    return el;
+  }
+
+  function formatDate(value) {
+    if (!value) return "Non disponible";
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+      return "Date indisponible";
+    }
+
+    return date.toLocaleString("fr-FR", {
+      timeZone: "Africa/Dakar"
+    });
+  }
+
+  function visible() {
+    return !!(
+      panel?.isConnected &&
+      section?.isConnected &&
+      section.open &&
+      !document.hidden &&
+      panel.getClientRects().length > 0
+    );
+  }
+
+  function clear() {
+    version++;
+    busy = false;
+
+    if (!panel) return;
+
+    panel.querySelector(".cron-results")
+      .replaceChildren();
+
+    panel.querySelector(".cron-message")
+      .textContent = "Actualisation nécessaire.";
+
+    panel.querySelector(".cron-refresh")
+      .disabled = false;
+  }
+
+  function render(data) {
+    const area = panel.querySelector(".cron-results");
+
+    area.replaceChildren();
+
+    let healthyCount = 0;
+
+    for (const [name, label] of jobs) {
+
+      const matches = data.jobs.filter(
+        item => item.jobname === name
+      );
+
+      const job = matches[0];
+
+      let state = "État non confirmé";
+      let color = "#fbbf24";
+
+      if (!job) {
+        state = "Tâche absente";
+        color = "#f87171";
+
+      } else if (matches.length !== 1) {
+        state = "Configuration en double";
+        color = "#f87171";
+
+      } else if (job.active !== true) {
+        state = "Tâche désactivée";
+        color = "#f87171";
+
+      } else if (job.schedule !== "* * * * *") {
+        state = "Programmation modifiée";
+        color = "#fbbf24";
+
+      } else if (job.last_status === "failed") {
+        state = "Échec d'exécution";
+        color = "#f87171";
+
+      } else if (job.healthy === true) {
+        state = "Opérationnelle";
+        color = "#8de5a1";
+        healthyCount++;
+
+      } else if (job.last_status === "running") {
+        state = "Exécution en cours";
+
+      } else if (!job.last_end) {
+        state = "Exécution non confirmée";
+
+      } else if (job.last_status === "succeeded") {
+        state = "Retard d'exécution";
+        color = "#f87171";
+      }
+
+      const card = add(
+        "article",
+        "",
+        area,
+        "background:#203c2c;" +
+        "padding:15px;margin:12px 0;" +
+        "border-radius:10px;" +
+        "overflow-wrap:anywhere;" +
+        "border-left:4px solid " + color
+      );
+
+      add(
+        "h4",
+        label,
+        card,
+        "color:white;margin-top:0"
+      );
+
+      add(
+        "strong",
+        state,
+        card,
+        "display:block;color:" + color +
+        ";font-size:18px;margin:10px 0"
+      );
+
+      if (!job) continue;
+
+      add(
+        "p",
+        "Activation : " +
+        (job.active === true ? "Active" : "Inactive"),
+        card
+      );
+
+      add(
+        "p",
+        "Fréquence : " +
+        (job.schedule === "* * * * *"
+          ? "Toutes les minutes"
+          : job.schedule || "Inconnue"),
+        card
+      );
+
+      add(
+        "p",
+        "Dernier début : " +
+        formatDate(job.last_start),
+        card,
+        "font-size:13px"
+      );
+
+      add(
+        "p",
+        "Dernière fin : " +
+        formatDate(job.last_end),
+        card,
+        "font-size:13px"
+      );
+    }
+
+    add(
+      "strong",
+      healthyCount === jobs.length
+        ? "Toutes les tâches SQL sont opérationnelles."
+        : "Attention : état normal non confirmé pour toutes les tâches.",
+      area,
+      "display:block;padding:12px 0;color:" +
+      (healthyCount === jobs.length
+        ? "#8de5a1"
+        : "#fbbf24")
+    );
+  }
+
+  async function load() {
+    if (!visible() || busy || !db) return;
+
+    const p = panel;
+    const client = db;
+    const v = ++version;
+
+    const button = p.querySelector(".cron-refresh");
+    const message = p.querySelector(".cron-message");
+
+    busy = true;
+    button.disabled = true;
+    message.textContent = "Vérification en cours...";
+
+    try {
+      const { data, error } = await client.rpc(
+        "akd_owner_cron_status"
+      );
+
+      if (
+        v !== version ||
+        p !== panel ||
+        client !== db ||
+        !visible()
+      ) return;
+
+      if (
+        error ||
+        data?.success !== true ||
+        !Array.isArray(data.jobs)
+      ) {
+        throw new Error("Surveillance indisponible");
+      }
+
+      render(data);
+
+      message.textContent =
+        "Dernière vérification : " +
+        formatDate(data.checked_at);
+
+    } catch (error) {
+
+      if (v !== version || p !== panel) return;
+
+      p.querySelector(".cron-results")
+        .replaceChildren();
+
+      message.textContent =
+        "Accès refusé ou surveillance indisponible.";
+
+    } finally {
+
+      if (v === version && p === panel) {
+        busy = false;
+        button.disabled = false;
+      }
+    }
+  }
+
+  function install() {
+    const client = window.supabaseClient;
+
+    if (client !== db) {
+      subscription?.unsubscribe();
+      clear();
+
+      db = client;
+
+      if (db) {
+        subscription = db.auth.onAuthStateChange(
+          event => {
+            if (
+              event === "SIGNED_OUT" ||
+              event === "SIGNED_IN" ||
+              event === "USER_UPDATED" ||
+              event === "INITIAL_SESSION"
+            ) {
+              clear();
+              if (section) section.open = false;
+            }
+          }
+        ).data.subscription;
+      }
+    }
+
+    const center = document.getElementById(
+      "akd-incident-center"
+    );
+
+    if (!center) {
+      if (panel) {
+        clear();
+        panel = null;
+        section = null;
+      }
+      return;
+    }
+
+    if (
+      panel?.isConnected &&
+      section === center
+    ) return;
+
+    const heading = Array.from(
+      center.querySelectorAll("h3")
+    ).find(el =>
+      el.textContent.trim() ===
+      "SURVEILLANCE AUTOMATIQUE"
+    );
+
+    if (!heading) return;
+
+    clear();
+
+    section = center;
+
+    let next = heading.nextElementSibling;
+
+    while (next && next.tagName === "P") {
+      const old = next;
+      next = next.nextElementSibling;
+      old.remove();
+    }
+
+    panel = document.createElement("div");
+    panel.id = ID;
+
+    panel.innerHTML = `
+      <button type="button"
+        class="cron-refresh"
+        style="background:#d4af37;
+        color:#10291f;border:0;
+        border-radius:9px;padding:13px;
+        width:100%;font-weight:bold;">
+        Vérifier les tâches automatiques
+      </button>
+
+      <p class="cron-message" role="status">
+        Actualisation nécessaire.
+      </p>
+
+      <div class="cron-results"></div>
+
+      <p style="font-size:12px;color:#ccc;">
+        Surveillance toutes les 10 secondes
+        lorsque le panneau est ouvert et visible.
+        Seuil de retard : 3 minutes.
+        Les résultats concernent les exécutions SQL.
+        Ils ne garantissent pas la réussite
+        de toutes les récupérations internes.
+        Fuseau horaire : Africa/Dakar.
+      </p>
+    `;
+
+    heading.insertAdjacentElement(
+      "afterend",
+      panel
+    );
+
+    panel.querySelector(".cron-refresh")
+      .onclick = load;
+
+    const currentSection = section;
+
+    currentSection.addEventListener(
+      "toggle",
+      () => {
+        if (currentSection !== section) return;
+
+        if (visible()) {
+          load();
+        } else {
+          clear();
+        }
+      }
+    );
+
+    if (visible()) load();
+  }
+
+  function start() {
+
+    new MutationObserver(install).observe(
+      document.body,
+      {
+        childList: true,
+        subtree: true
+      }
+    );
+
+    install();
+
+    setInterval(() => {
+      if (visible()) load();
+      else if (busy) clear();
+    }, 10000);
+
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.hidden) {
+          clear();
+        } else if (visible()) {
+          load();
+        }
+      }
+    );
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener(
+      "DOMContentLoaded",
+      start
+    );
+  } else {
+    start();
+  }
+
+})();
 
