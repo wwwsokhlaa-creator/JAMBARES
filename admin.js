@@ -1652,4 +1652,394 @@
     }
 })();
 
+/* JAMBARE - Gestion des offres AKD IA */
+
+(() => {
+    let version = 0;
+
+    function installPlans() {
+        const subscribers = document.getElementById(
+            "finance-subscribers"
+        );
+
+        if (!subscribers) return;
+        if (document.getElementById("finance-plans")) return;
+
+        const section = document.createElement("section");
+
+        section.id = "finance-plans";
+
+        section.style.cssText = `
+            background:#10291f;
+            color:white;
+            border:1px solid #d4af37;
+            border-radius:14px;
+            padding:15px;
+            margin:20px 0;
+        `;
+
+        section.innerHTML = `
+            <h2 style="color:#d4af37;">
+                GESTION DES OFFRES AKD IA
+            </h2>
+
+            <p>Gestion des tarifs, crédits et durées.</p>
+
+            <button type="button" id="plans-refresh"
+                style="background:#d4af37;color:#10291f;
+                border:0;border-radius:9px;padding:13px;
+                width:100%;font-weight:bold;">
+                Afficher / actualiser les offres
+            </button>
+
+            <p id="plans-message" role="status">
+                Gestion privée des offres
+            </p>
+
+            <div id="plans-list"></div>
+
+            <p style="font-size:12px;color:#ccc;">
+                Seules les offres inactives sont modifiables.
+                Les paiements restent en préparation.
+            </p>
+        `;
+
+        subscribers.insertAdjacentElement(
+            "afterend", section
+        );
+
+        section.querySelector("#plans-refresh").onclick =
+            () => loadPlans(section);
+    }
+
+    function makeInput(form, label, value, type, min, max) {
+        const title = document.createElement("label");
+
+        title.textContent = label;
+
+        const input = document.createElement("input");
+
+        input.type = type;
+        input.value = value ?? "";
+        input.required = true;
+
+        if (type === "number") {
+            input.min = min;
+            input.max = max;
+            input.step = "1";
+        } else {
+            input.maxLength = 100;
+        }
+
+        input.style.cssText = `
+            display:block;
+            width:100%;
+            box-sizing:border-box;
+            padding:12px;
+            margin:7px 0 15px;
+            border-radius:7px;
+            background:white;
+            color:#222;
+        `;
+
+        title.appendChild(input);
+        form.appendChild(title);
+
+        return input;
+    }
+
+    function renderPlan(section, plan) {
+        const card = document.createElement("article");
+
+        card.style.cssText = `
+            background:#203c2c;
+            border-radius:12px;
+            padding:15px;
+            margin:15px 0;
+        `;
+
+        const heading = document.createElement("h3");
+
+        heading.textContent = plan.name;
+        heading.style.color = "#d4af37";
+
+        const state = document.createElement("p");
+
+        state.textContent = plan.is_active
+            ? "Statut : ACTIVE"
+            : "Statut : INACTIVE";
+
+        state.style.color = plan.is_active
+            ? "#8de5a1"
+            : "#d4af37";
+
+        card.append(heading, state);
+
+        const form = document.createElement("form");
+
+        const name = makeInput(
+            form, "Nom de l'offre",
+            plan.name, "text"
+        );
+
+        const price = makeInput(
+            form, "Tarif en FCFA",
+            plan.price_fcfa, "number", 1, 1000000
+        );
+
+        const questions = makeInput(
+            form, "Nombre de questions",
+            plan.question_limit, "number", 1, 100000
+        );
+
+        const duration = makeInput(
+            form, "Durée en heures",
+            plan.duration_hours, "number", 1, 8760
+        );
+
+        const preview = document.createElement("p");
+
+        preview.style.cssText = `
+            background:#10291f;
+            padding:12px;
+            border-radius:8px;
+            color:#d4af37;
+        `;
+
+        function updatePreview() {
+            const p = Number(price.value);
+            const q = Number(questions.value);
+            const h = Number(duration.value);
+
+            preview.textContent =
+                q > 0 && p > 0 && h > 0
+                ? p.toLocaleString("fr-FR") +
+                  " FCFA | " + q + " questions | " +
+                  h + " heures | " +
+                  (p / q).toFixed(2) +
+                  " FCFA par question"
+                : "Valeurs invalides";
+        }
+
+        [price, questions, duration].forEach(input => {
+            input.addEventListener("input", updatePreview);
+        });
+
+        updatePreview();
+
+        const save = document.createElement("button");
+
+        save.type = "submit";
+
+        save.textContent = "Enregistrer les modifications";
+
+        save.style.cssText = `
+            background:#d4af37;
+            color:#10291f;
+            border:0;
+            border-radius:9px;
+            padding:13px;
+            width:100%;
+            font-weight:bold;
+        `;
+
+        const message = document.createElement("p");
+
+        message.setAttribute("role", "status");
+
+        form.append(preview, save, message);
+
+        if (plan.is_active) {
+            [name, price, questions, duration, save]
+                .forEach(el => el.disabled = true);
+
+            message.textContent =
+                "Cette offre active est protégée.";
+        }
+
+        form.onsubmit = async event => {
+            event.preventDefault();
+
+            if (plan.is_active || save.disabled) return;
+            if (!form.reportValidity()) return;
+
+            if (!name.value.trim()) {
+                message.textContent = "Nom obligatoire.";
+                return;
+            }
+
+            if (!confirm(
+                "Confirmer la modification de cette offre ?"
+            )) return;
+
+            const requestVersion = version;
+
+            save.disabled = true;
+
+            message.textContent = "Enregistrement...";
+
+            try {
+                const db = window.supabaseClient;
+
+                if (!db) {
+                    throw new Error("Connexion indisponible.");
+                }
+
+                const { data, error } = await db.rpc(
+                    "akd_owner_update_plan",
+                    {
+                        p_plan_id: plan.id,
+                        p_name: name.value.trim(),
+                        p_price_fcfa: Number(price.value),
+                        p_question_limit: Number(questions.value),
+                        p_duration_hours: Number(duration.value)
+                    }
+                );
+
+                if (requestVersion !== version ||
+                    !card.isConnected) return;
+
+                if (error) throw error;
+
+                if (!data || data.success !== true) {
+                    throw new Error("Modification non confirmée.");
+                }
+
+                heading.textContent = data.plan.name;
+
+                name.value = data.plan.name;
+                price.value = data.plan.price_fcfa;
+                questions.value = data.plan.question_limit;
+                duration.value = data.plan.duration_hours;
+
+                updatePreview();
+
+                message.textContent =
+                    "Offre enregistrée avec succès.";
+
+                message.style.color = "#8de5a1";
+
+            } catch (error) {
+                if (requestVersion !== version ||
+                    !card.isConnected) return;
+
+                message.textContent =
+                    "Modification impossible.";
+
+                message.style.color = "#ffb4b4";
+
+                console.error("JAMBARE OFFRES :", error);
+
+            } finally {
+                if (requestVersion === version &&
+                    card.isConnected) {
+                    save.disabled = false;
+                }
+            }
+        };
+
+        card.appendChild(form);
+
+        section.querySelector("#plans-list")
+            .appendChild(card);
+    }
+
+    async function loadPlans(section) {
+        const list = section.querySelector("#plans-list");
+        const message = section.querySelector("#plans-message");
+        const button = section.querySelector("#plans-refresh");
+
+        const requestVersion = ++version;
+
+        list.replaceChildren();
+        button.disabled = true;
+
+        message.textContent = "Chargement des offres...";
+
+        try {
+            const db = window.supabaseClient;
+
+            if (!db) {
+                throw new Error("Connexion indisponible.");
+            }
+
+            const { data, error } = await db.rpc(
+                "akd_owner_plans"
+            );
+
+            if (requestVersion !== version ||
+                !section.isConnected) return;
+
+            if (error) throw error;
+
+            if (!Array.isArray(data)) {
+                throw new Error("Données indisponibles.");
+            }
+
+            message.textContent =
+                data.length + " offre(s) enregistrée(s)";
+
+            data.forEach(plan => renderPlan(section, plan));
+
+        } catch (error) {
+            if (requestVersion !== version) return;
+
+            list.replaceChildren();
+
+            message.textContent =
+                "Accès refusé ou offres indisponibles.";
+
+            console.error("JAMBARE OFFRES :", error);
+
+        } finally {
+            if (requestVersion === version) {
+                button.disabled = false;
+            }
+        }
+    }
+
+    function startPlans() {
+        const observer = new MutationObserver(installPlans);
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        installPlans();
+
+        const db = window.supabaseClient;
+
+        if (db) {
+            db.auth.onAuthStateChange(() => {
+                version++;
+
+                const section = document.getElementById(
+                    "finance-plans"
+                );
+
+                if (!section) return;
+
+                section.querySelector("#plans-list")
+                    .replaceChildren();
+
+                section.querySelector("#plans-message")
+                    .textContent = "Actualisation nécessaire.";
+
+                section.querySelector("#plans-refresh")
+                    .disabled = false;
+            });
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded", startPlans
+        );
+    } else {
+        startPlans();
+    }
+})();
+
+
 
