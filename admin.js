@@ -2096,6 +2096,37 @@
     bar('Requêtes du jour',stats.today.requests,cfg.daily_request_limit,false);
     el('p','Mode configuré : '+(cfg.billing_mode==='free'?'Gratuit':cfg.billing_mode==='paid'?'Payant':'Inconnu'),area);
     el('p','Blocage automatique : '+(cfg.auto_block===true?'Activé':cfg.auto_block===false?'Désactivé':'Inconnu')+' | Seuil : '+fmt(cfg.alert_threshold)+' %',area);
+    const form = el('form','',area,'border-top:1px solid #d4af37;margin-top:20px;padding-top:12px');
+    el('h3','Configuration financière',form,'color:#d4af37');
+    function field(label,value,min,max,step) {
+      const l=el('label',label,form,'display:block;margin:12px 0');
+      const i=el('input','',l,'display:block;width:100%;box-sizing:border-box;padding:10px;color:#111;background:white');
+      i.type='number'; i.required=true; i.min=min; i.max=max; i.step=step; i.value=value; return i;
+    }
+    const requests=field('Requêtes par jour',cfg.daily_request_limit,1,400,1);
+    const daily=field('Budget quotidien (FCFA)',cfg.daily_budget_fcfa,0,1000000,0.01);
+    const monthly=field('Budget mensuel (FCFA)',cfg.monthly_budget_fcfa,0,10000000,0.01);
+    const alert=field('Seuil d’alerte (%)',cfg.alert_threshold,50,100,1);
+    el('p','Blocage automatique obligatoire. Mode de facturation non modifiable ici.',form);
+    const save=el('button','Enregistrer les paramètres',form,'background:#d4af37;color:#10291f;border:0;border-radius:9px;padding:13px;width:100%;font-weight:bold');
+    save.type='submit';
+    const message=el('p','',form); message.setAttribute('role','status');
+    form.onsubmit=async (event)=>{
+      event.preventDefault();
+      if (!form.reportValidity() || save.disabled || !snapshot) return;
+      const values={p_daily_request_limit:Number(requests.value),p_daily_budget_fcfa:Number(daily.value),p_monthly_budget_fcfa:Number(monthly.value),p_alert_threshold:Number(alert.value),p_auto_block:true};
+      if(values.p_monthly_budget_fcfa<values.p_daily_budget_fcfa){message.textContent='Le budget mensuel doit être supérieur ou égal au budget quotidien.';return;}
+      if(!window.confirm('Enregistrer ces nouveaux plafonds ?')) return;
+      const v=version; save.disabled=true; message.textContent='Enregistrement…';
+      try {
+        const {data,error}=await window.supabaseClient.rpc('akd_owner_update_cost_settings',values);
+        if(v!==version || !form.isConnected) return;
+        if(error || !data?.success) throw Error('Enregistrement refusé');
+        await load(s);
+        if(s.isConnected && version===v+1 && snapshot) s.querySelector('.cost-status').textContent='Paramètres enregistrés et consommation actualisée.';
+      } catch(e){if(v===version && form.isConnected) message.textContent='Enregistrement non confirmé. Actualisez avant de réessayer.';}
+      finally {if(v===version && form.isConnected) save.disabled=false;}
+    };
     el('p','Estimations internes, non rapprochées de la facture Google. Marge hors commissions, taxes et autres frais. Les tokens inconnus ne sont pas inclus dans les totaux connus. Alertes visuelles lors de l’actualisation uniquement. Fuseau Africa/Dakar.',area,'font-size:12px;color:#ddd');
   }
   async function load(s) {
