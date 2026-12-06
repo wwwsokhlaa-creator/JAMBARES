@@ -102,11 +102,11 @@ Deno.serve(async (req) => {
   let userId = "";
   let requestId = "";
   let reserved = false;
-let apiUsageId: string | null = null;
-let apiFinalized = false;
-let apiMetadata: any = null;
-let stage = "auth";
-const started = Date.now();
+  let apiUsageId: string | null = null;
+  let apiFinalized = false;
+  let apiMetadata: any = null;
+  let stage = "auth";
+  const started = Date.now();
 
   const refund = async () => {
     if (!reserved) return;
@@ -121,6 +121,24 @@ const started = Date.now();
       throw new Error("REFUND_PENDING");
     }
     reserved = false;
+  };
+
+  const finalizeApiUsage = async (
+    status: "success" | "rejected" | "error" | "timeout"
+  ) => {
+    if (!apiUsageId || apiFinalized) return;
+    const token = (v: unknown) => typeof v === "number" &&
+      Number.isSafeInteger(v) && v >= 0 ? v : null;
+    const { data, error } = await admin.rpc("akd_finalize_api_usage", {
+      p_usage_id: apiUsageId,
+      p_input_tokens: token(apiMetadata?.promptTokenCount),
+      p_output_tokens: token(apiMetadata?.candidatesTokenCount),
+      p_thinking_tokens: apiMetadata ? token(apiMetadata.thoughtsTokenCount ?? 0) : null,
+      p_total_tokens: token(apiMetadata?.totalTokenCount),
+      p_status: status,
+    });
+    if (error || !data?.success) throw new Error("API_USAGE_FINALIZE_ERROR");
+    apiFinalized = true;
   };
 
   try {
@@ -274,6 +292,28 @@ const started = Date.now();
       parts: [{ text: question }],
     });
 
+    stage = "api_budget";
+    const estimatedInputTokens = new TextEncoder().encode(
+      JSON.stringify({ systemInstruction: SYSTEM, contents })
+    ).length + 512;
+    const { data: apiBudget, error: apiBudgetError } = await admin.rpc(
+      "akd_reserve_api_budget", {
+        p_request_id: requestId,
+        p_input_tokens: estimatedInputTokens,
+        p_output_tokens: 1536,
+      }
+    );
+    if (apiBudgetError) throw new Error("API_BUDGET_ERROR");
+    if (!apiBudget?.allowed) {
+      await refund();
+      return reply({ success: false,
+        error: apiBudget?.reason || "API_LIMIT",
+        message: "AKD IA a atteint sa limite de consommation. Veuillez réessayer ultérieurement.",
+        charged: false }, 429);
+    }
+    apiUsageId = apiBudget.usage_id;
+    if (!apiUsageId) throw new Error("API_BUDGET_ERROR");
+
     stage = "gemini_fetch";
     const response = await fetch(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
@@ -306,6 +346,7 @@ const started = Date.now();
 
     stage = "gemini_parse";
     const result = await response.json();
+    apiMetadata = result.usageMetadata ?? null;
 
     const raw = result.candidates?.[0]
       ?.content?.parts
@@ -329,6 +370,7 @@ const started = Date.now();
     }
 
     if (output.accepted === false) {
+      await finalizeApiUsage("rejected");
       await refund();
 
       return reply({
@@ -353,6 +395,8 @@ const started = Date.now();
       throw new Error("INVALID_TOPIC");
     }
 
+    stage = "api_finalize";
+    await finalizeApiUsage("success");
     stage = "save";
     const { data: completed, error: completeError } =
       await admin.rpc("akd_complete_question_replay", {
@@ -387,12 +431,19 @@ const started = Date.now();
     });
 
   } catch (err) {
-    const known = ["REPLAY_ERROR", "BALANCE_ERROR", "RESERVATION_ERROR", "HISTORY_ERROR", "GEMINI_ERROR", "EMPTY_RESPONSE", "INVALID_RESPONSE", "INVALID_TOPIC", "SAVE_ERROR", "REFUND_PENDING"];
+    const known = ["API_BUDGET_ERROR", "API_USAGE_FINALIZE_ERROR", "REPLAY_ERROR", "BALANCE_ERROR", "RESERVATION_ERROR", "HISTORY_ERROR", "GEMINI_ERROR", "EMPTY_RESPONSE", "INVALID_RESPONSE", "INVALID_TOPIC", "SAVE_ERROR", "REFUND_PENDING"];
     const code = err instanceof Error && known.includes(err.message)
       ? err.message
       : err instanceof Error && ["TimeoutError", "AbortError", "SyntaxError"].includes(err.name)
         ? err.name : "UNEXPECTED_ERROR";
     console.error("AKD_FAILURE", JSON.stringify({ stage, code, elapsed_ms: Date.now() - started }));
+    if (apiUsageId && !apiFinalized) {
+      try {
+        await finalizeApiUsage(code === "TimeoutError" || code === "AbortError" ? "timeout" : "error");
+      } catch {
+        console.error("AKD_API_FINALIZE_PENDING");
+      }
+    }
     let refundPending = false;
 
     if (reserved) {
