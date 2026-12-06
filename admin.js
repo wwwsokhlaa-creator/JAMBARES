@@ -2043,3 +2043,90 @@
 
 
 
+
+/* JAMBARE - Consommation et budgets AKD IA */
+(() => {
+  let version = 0, snapshot = null, bound = null;
+  const id = 'finance-api-costs';
+  const fmt = (v, money = false) => v == null || !Number.isFinite(Number(v))
+    ? 'Indisponible' : Number(v).toLocaleString('fr-FR', {maximumFractionDigits: 6}) + (money ? ' FCFA' : '');
+  function clear() {
+    version++; snapshot = null;
+    const s = document.getElementById(id);
+    if (!s) return;
+    s.querySelector('.cost-data').replaceChildren();
+    s.querySelector('.cost-status').textContent = 'Actualisation nécessaire.';
+    s.querySelector('.cost-refresh').disabled = false;
+  }
+  function render(s) {
+    const area = s.querySelector('.cost-data');
+    area.replaceChildren();
+    if (!snapshot) return;
+    const {statistics: stats, settings: cfg} = snapshot;
+    const p = stats[s.querySelector('.cost-period').value];
+    const el = (tag, text, parent, css = '') => {
+      const n = document.createElement(tag); n.textContent = text; n.style.cssText = css; parent.appendChild(n); return n;
+    };
+    const grid = el('div', '', area, 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px');
+    const fields = [
+      ['Recettes validées','revenue_fcfa',true], ['Dépenses IA estimées','estimated_cost_fcfa',true],
+      ['Marge estimée après réservations','estimated_margin_fcfa',true], ['Réservations non soldées','outstanding_reserve_fcfa',true],
+      ['Tokens connus','total_tokens'], ['Requêtes','requests'], ['Réussies','successful'], ['Refusées','rejected'],
+      ['Erreurs / délais','errors'], ['En attente','pending'], ['Tokens inconnus (requêtes)','unknown_tokens'],
+      ['Tokens entrée','input_tokens'], ['Tokens sortie','output_tokens'], ['Tokens raisonnement','thinking_tokens']
+    ];
+    fields.forEach(([label,key,money]) => {
+      const card = el('div','',grid,'background:#203c2c;padding:12px;border-radius:10px;overflow-wrap:anywhere');
+      el('div',label,card,'font-size:13px'); el('strong',fmt(p[key],money),card,'display:block;color:#d4af37;font-size:20px;margin-top:8px');
+    });
+    el('h3','Plafonds et alertes',area,'color:#d4af37');
+    const threshold = Number(cfg.alert_threshold);
+    function bar(label, used, limit, money) {
+      const valid = used != null && limit != null && Number.isFinite(Number(used)) && Number.isFinite(Number(limit)) && Number(limit)>0;
+      const ratio = valid ? Number(used)/Number(limit)*100 : null;
+      el('p',label+' : '+fmt(used,money)+' / '+fmt(limit,money),area,'margin-bottom:5px');
+      const track = el('div','',area,'height:10px;background:#385448;border-radius:8px;overflow:hidden');
+      if (valid) {
+        el('div','',track,'height:100%;width:'+Math.max(0,Math.min(100,ratio))+'%;background:'+(ratio>=100?'#f87171':ratio>=threshold?'#fbbf24':'#8de5a1'));
+        if (ratio>=threshold) el('p',ratio>=100?'Plafond atteint ou dépassé.':'Seuil d’alerte atteint.',area,'color:#fbbf24');
+      } else el('p','Pourcentage indisponible.',area);
+    }
+    bar('Budget du jour',stats.today.budget_used_fcfa,cfg.daily_budget_fcfa,true);
+    bar('Budget du mois',stats.month.budget_used_fcfa,cfg.monthly_budget_fcfa,true);
+    bar('Requêtes du jour',stats.today.requests,cfg.daily_request_limit,false);
+    el('p','Mode configuré : '+(cfg.billing_mode==='free'?'Gratuit':cfg.billing_mode==='paid'?'Payant':'Inconnu'),area);
+    el('p','Blocage automatique : '+(cfg.auto_block===true?'Activé':cfg.auto_block===false?'Désactivé':'Inconnu')+' | Seuil : '+fmt(cfg.alert_threshold)+' %',area);
+    el('p','Estimations internes, non rapprochées de la facture Google. Marge hors commissions, taxes et autres frais. Les tokens inconnus ne sont pas inclus dans les totaux connus. Alertes visuelles lors de l’actualisation uniquement. Fuseau Africa/Dakar.',area,'font-size:12px;color:#ddd');
+  }
+  async function load(s) {
+    const db = window.supabaseClient;
+    const v = ++version; snapshot = null;
+    const button = s.querySelector('.cost-refresh'), status = s.querySelector('.cost-status');
+    s.querySelector('.cost-data').replaceChildren(); button.disabled = true; status.textContent = 'Chargement…';
+    try {
+      if (!db) throw Error('Connexion indisponible');
+      const {data,error} = await db.rpc('akd_owner_cost_dashboard');
+      if (v!==version || !s.isConnected) return;
+      if (error || !data?.success || !data.settings || !['today','month','year','total'].every(k=>data.statistics?.[k])) throw Error('Données indisponibles');
+      snapshot = data; render(s); status.textContent = 'Consommation actualisée.';
+    } catch(e) {
+      if(v!==version || !s.isConnected) return;
+      snapshot=null; s.querySelector('.cost-data').replaceChildren(); status.textContent='Accès refusé ou statistiques indisponibles.';
+    } finally { if(v===version && s.isConnected) button.disabled=false; }
+  }
+  function install() {
+    const db = window.supabaseClient;
+    if (db && db!==bound) { bound=db; db.auth.onAuthStateChange(clear); }
+    const finance = document.getElementById('jambare-finance');
+    if (!finance || document.getElementById(id)) return;
+    snapshot=null; version++;
+    const s=document.createElement('section'); s.id=id;
+    s.style.cssText='background:#10291f;color:white;border:1px solid #d4af37;border-radius:14px;padding:15px;margin:20px 0';
+    s.innerHTML=`<h2 style="color:#d4af37">CONSOMMATION ET BUDGETS AKD IA</h2><p>Espace privé du propriétaire</p><label>Période <select class="cost-period" style="display:block;width:100%;padding:12px;margin:8px 0"><option value="today">Aujourd’hui</option><option value="month">Ce mois</option><option value="year">Cette année</option><option value="total">Depuis le début</option></select></label><button type="button" class="cost-refresh" style="background:#d4af37;color:#10291f;border:0;border-radius:9px;padding:13px;width:100%;font-weight:bold">Afficher / actualiser la consommation</button><p class="cost-status" role="status">Actualisation nécessaire.</p><div class="cost-data"></div>`;
+    finance.insertAdjacentElement('afterend',s);
+    s.querySelector('.cost-refresh').onclick=()=>load(s);
+    s.querySelector('.cost-period').onchange=()=>render(s);
+  }
+  function start(){new MutationObserver(install).observe(document.body,{childList:true,subtree:true});install();}
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',start); else start();
+})();
