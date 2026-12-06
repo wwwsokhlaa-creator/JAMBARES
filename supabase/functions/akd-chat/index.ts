@@ -102,8 +102,11 @@ Deno.serve(async (req) => {
   let userId = "";
   let requestId = "";
   let reserved = false;
-  let stage = "auth";
-  const started = Date.now();
+let apiUsageId: string | null = null;
+let apiFinalized = false;
+let apiMetadata: any = null;
+let stage = "auth";
+const started = Date.now();
 
   const refund = async () => {
     if (!reserved) return;
