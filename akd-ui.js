@@ -331,3 +331,63 @@ window.AKDUI = (() => {
 
   return { init, open, close };
 })();
+
+/* JAMBARE - Abonnements AKD IA */
+
+(() => {
+    function installPlansButton() {
+        const panel = document.getElementById("akd-panel");
+
+        if (!panel) return;
+
+        if (document.getElementById("akd-plans-btn")) return;
+
+        const balance = panel.querySelector(".akd-balance");
+
+        if (!balance) return;
+
+        const button = document.createElement("button");
+
+        button.id = "akd-plans-btn";
+        button.type = "button";
+        button.textContent = "👑 Abonnements et pass AKD IA";
+
+        button.style.cssText = `
+            display: block;
+            width: calc(100% - 24px);
+            margin: 10px 12px;
+            padding: 14px;
+            background: #d4af37;
+            color: #10291f;
+            border: none;
+            border-radius: 10px;
+            font-size: 15px;
+            font-weight: bold;
+            cursor: pointer;
+            flex-shrink: 0;
+        `;
+
+        button.onclick = () => {
+            if (window.AKDPlans &&
+                typeof window.AKDPlans.open === "function") {
+                window.AKDPlans.open();
+            } else {
+                alert("Les abonnements sont en préparation.");
+            }
+        };
+
+        balance.insertAdjacentElement("afterend", button);
+    }
+
+    const observer = new MutationObserver(
+        installPlansButton
+    );
+
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true
+    });
+
+    installPlansButton();
+})();
+
