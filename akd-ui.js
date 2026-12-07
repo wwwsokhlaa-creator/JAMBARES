@@ -1,4 +1,3 @@
-
 window.AKDUI = (() => {
   let panel;
   let conversationId = null;
@@ -20,10 +19,12 @@ window.AKDUI = (() => {
         <button class="akd-button" id="akd-close">
           Retour
         </button>
+
         <div class="akd-brand">
           <h2>AKD IA</h2>
           <small>ABDOUL KHADRE DIOP IA</small>
         </div>
+
         <button class="akd-button" id="akd-history-btn">
           Historique
         </button>
@@ -31,6 +32,7 @@ window.AKDUI = (() => {
 
       <div class="akd-balance">
         <div id="akd-quota">Chargement...</div>
+
         <div class="akd-progress">
           <div class="akd-progress-fill"
                id="akd-progress-fill"></div>
@@ -44,6 +46,7 @@ window.AKDUI = (() => {
 
       <div class="akd-composer" id="akd-composer">
         <div class="akd-input-row">
+
           <textarea
             class="akd-input"
             id="akd-question"
@@ -54,6 +57,7 @@ window.AKDUI = (() => {
           <button class="akd-send" id="akd-send">
             Envoyer
           </button>
+
         </div>
 
         <div class="akd-notice">
@@ -87,22 +91,29 @@ window.AKDUI = (() => {
 
     $("akd-messages").innerHTML = `
       <div class="akd-welcome">
+
         <h2>Bienvenue sur AKD IA</h2>
+
         <p>Votre assistant pédagogique intelligent.</p>
 
         <div class="akd-topics">
+
           <button class="akd-topic">
             🎖️ Connaissances militaires générales
           </button>
+
           <button class="akd-topic">
             🌍 Géopolitique
           </button>
+
           <button class="akd-topic">
             🧭 Géostratégie
           </button>
+
           <button class="akd-topic">
             👥 Leadership et commandement
           </button>
+
         </div>
       </div>
     `;
@@ -128,14 +139,19 @@ window.AKDUI = (() => {
       const balance = await AKD.getBalance();
 
       const free = balance.free_remaining || 0;
-      const limit = balance.daily_limit || 5;
+      const limit = balance.daily_limit ?? 10;
       const paid = balance.paid_remaining || 0;
 
       $("akd-quota").textContent =
-        `Gratuites : ${free}/${limit} | Payantes : ${paid}`;
+        `Questions gratuites : ${free}/${limit}` +
+        (paid > 0 ? ` | Crédits acquis : ${paid}` : "");
+
+      const progress = limit > 0
+        ? Math.max(0, Math.min(100, free / limit * 100))
+        : 0;
 
       $("akd-progress-fill").style.width =
-        Math.max(0, Math.min(100, free / limit * 100)) + "%";
+        progress + "%";
 
       $("akd-send").disabled =
         busy || !balance.enabled ||
@@ -149,6 +165,7 @@ window.AKDUI = (() => {
     } catch {
       $("akd-quota").textContent =
         "Solde indisponible";
+
       $("akd-send").disabled = true;
     }
   }
@@ -160,6 +177,7 @@ window.AKDUI = (() => {
     element.textContent = content;
 
     $("akd-messages").appendChild(element);
+
     $("akd-messages").scrollTop =
       $("akd-messages").scrollHeight;
 
@@ -205,10 +223,13 @@ window.AKDUI = (() => {
 
     } catch (error) {
       loading.textContent = error.message;
+
     } finally {
       busy = false;
+
       $("akd-history-btn").disabled = false;
       $("akd-question").disabled = false;
+
       await refreshBalance();
     }
   }
@@ -263,6 +284,7 @@ window.AKDUI = (() => {
               await AKD.getMessages(item.id);
 
             conversationId = item.id;
+
             $("akd-messages").innerHTML = "";
 
             for (const entry of messages) {
@@ -307,7 +329,9 @@ window.AKDUI = (() => {
 
     } catch {
       const error = document.createElement("p");
+
       error.textContent = "Historique indisponible.";
+
       area.appendChild(error);
     }
   }
@@ -316,7 +340,9 @@ window.AKDUI = (() => {
     if (!panel) return;
 
     panel.hidden = false;
+
     showChat();
+
     await refreshBalance();
   }
 
@@ -330,27 +356,38 @@ window.AKDUI = (() => {
   }
 
   return { init, open, close };
+
 })();
 
-/* JAMBARE - Abonnements AKD IA */
+
+/* JAMBARE V1.0 - Accès gratuit AKD IA */
 
 (() => {
+
     function installPlansButton() {
-        const panel = document.getElementById("akd-panel");
+
+        const panel =
+            document.getElementById("akd-panel");
 
         if (!panel) return;
 
-        if (document.getElementById("akd-plans-btn")) return;
+        if (document.getElementById("akd-plans-btn")) {
+            return;
+        }
 
-        const balance = panel.querySelector(".akd-balance");
+        const balance =
+            panel.querySelector(".akd-balance");
 
         if (!balance) return;
 
-        const button = document.createElement("button");
+        const button =
+            document.createElement("button");
 
         button.id = "akd-plans-btn";
         button.type = "button";
-        button.textContent = "👑 Abonnements et pass AKD IA";
+
+        button.textContent =
+            "🎁 Accès gratuit AKD IA";
 
         button.style.cssText = `
             display: block;
@@ -368,15 +405,27 @@ window.AKDUI = (() => {
         `;
 
         button.onclick = () => {
-            if (window.AKDPlans &&
-                typeof window.AKDPlans.open === "function") {
+
+            if (
+                window.AKDPlans &&
+                typeof window.AKDPlans.open === "function"
+            ) {
+
                 window.AKDPlans.open();
+
             } else {
-                alert("Les abonnements sont en préparation.");
+
+                alert(
+                    "Les informations sur l'accès gratuit sont temporairement indisponibles."
+                );
+
             }
         };
 
-        balance.insertAdjacentElement("afterend", button);
+        balance.insertAdjacentElement(
+            "afterend",
+            button
+        );
     }
 
     const observer = new MutationObserver(
@@ -389,5 +438,5 @@ window.AKDUI = (() => {
     });
 
     installPlansButton();
-})();
 
+})();
