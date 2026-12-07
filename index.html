@@ -8,13 +8,185 @@
 
   <title>JAMBARE – Académie militaire</title>
 
+  <link rel="icon" href="jambare-icon-192.png">
+  <link rel="apple-touch-icon" href="jambare-icon-192.png">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="akd.css">
   <link rel="stylesheet" href="akd-plans.css">
   <link rel="manifest" href="manifest.webmanifest">
+
+  <style>
+    #jambareSplash {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      background: radial-gradient(
+        ellipse at center,
+        #234b36,
+        #071b10 75%
+      );
+      color: white;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      transition: opacity .4s ease;
+    }
+
+    #jambareSplash img {
+      width: 190px;
+      max-width: 55vw;
+      border-radius: 50%;
+      animation: logoArrival .8s ease;
+      box-shadow: 0 0 35px #c7a65b44;
+    }
+
+    .splash-title {
+      color: #e7bd60;
+      font-size: 42px;
+      font-weight: 900;
+      letter-spacing: 5px;
+      margin: 20px 0 8px;
+    }
+
+    .splash-subtitle {
+      font-size: 12px;
+      letter-spacing: 2px;
+    }
+
+    .splash-welcome {
+      color: #e7bd60;
+      font-size: 21px;
+      margin-top: 28px;
+    }
+
+    .splash-motto {
+      font-size: 15px;
+      font-style: italic;
+    }
+
+    .splash-values {
+      color: #e7bd60;
+      font-size: 13px;
+    }
+
+    .splash-progress {
+      width: 75%;
+      max-width: 300px;
+      height: 5px;
+      background: #ffffff22;
+      border-radius: 10px;
+      overflow: hidden;
+      margin-top: 30px;
+    }
+
+    .splash-progress span {
+      display: block;
+      height: 100%;
+      background: #e7bd60;
+      animation: splashLoading 2.5s linear forwards;
+    }
+
+    .splash-version {
+      color: #e7bd60;
+      font-size: 12px;
+      margin-top: 20px;
+    }
+
+    .splash-flag {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 6px;
+      background: linear-gradient(
+        to right,
+        #00853f 33.33%,
+        #fdef42 33.33%,
+        #fdef42 66.66%,
+        #e31b23 66.66%
+      );
+    }
+
+    @keyframes logoArrival {
+      from {
+        opacity: 0;
+        transform: scale(.8);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    @keyframes splashLoading {
+      from { width: 0; }
+      to { width: 100%; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #jambareSplash,
+      #jambareSplash img,
+      .splash-progress span {
+        animation: none;
+        transition: none;
+      }
+      .splash-progress span {
+        width: 100%;
+      }
+    }
+  </style>
 </head>
 
 <body>
+
+  <div id="jambareSplash" role="status">
+    <img src="jambare-logo.png" alt="Logo JAMBARE">
+
+    <div class="splash-title">JAMBARE</div>
+
+    <div class="splash-subtitle">
+      ACADÉMIE NUMÉRIQUE MILITAIRE
+    </div>
+
+    <h2 class="splash-welcome">
+      BIENVENUE SUR JAMBARE
+    </h2>
+
+    <p class="splash-motto">
+      Le savoir fait la force du soldat.
+    </p>
+
+    <p class="splash-values">
+      Apprendre • Progresser • Exceller
+    </p>
+
+    <div class="splash-progress" aria-hidden="true">
+      <span></span>
+    </div>
+
+    <p>Initialisation de JAMBARE...</p>
+
+    <div class="splash-version">
+      VERSION 1.0
+    </div>
+
+    <div class="splash-flag"></div>
+  </div>
+
+  <script>
+    setTimeout(() => {
+      const splash = document.getElementById("jambareSplash");
+
+      if (splash) {
+        splash.style.opacity = "0";
+        splash.style.pointerEvents = "none";
+        setTimeout(() => splash.remove(), 400);
+      }
+    }, 2500);
+  </script>
 
   <header class="header">
     <div class="brand">JAMBARE</div>
@@ -23,16 +195,20 @@
 
   <main class="container">
 
-    <section class="welcome">
+    <section class="welcome" id="jambareWelcome">
       <h1>Bienvenue sur JAMBARE</h1>
-      <p>La connaissance, la discipline et l'excellence au service des Forces armées.</p>
+
+      <p>
+        La connaissance, la discipline et l'excellence
+        au service des Forces armées.
+      </p>
 
       <button id="startButton">
         Découvrir l'académie
       </button>
     </section>
 
-    <section id="modules" class="modules">
+    <section id="modules" class="modules" hidden>
 
       <h2>Nos espaces pédagogiques</h2>
 
@@ -59,13 +235,13 @@
         </article>
 
       </div>
-
     </section>
 
   </main>
 
   <footer>
-    JAMBARE © 2026 – Prototype pédagogique
+    JAMBARE © 2026 — Version 1.0<br>
+    Le savoir au service de l'excellence militaire.
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -76,13 +252,9 @@
   <script src="admin.js"></script>
   <script src="library.js?v=8"></script>
 
-  <!-- ABDOUL KHADRE DIOP IA -->
-
   <script src="akd.js"></script>
   <script src="akd-ui.js"></script>
   <script src="akd-plans.js"></script>
-
-  <!-- Service Worker -->
 
   <script>
     if ("serviceWorker" in navigator) {
