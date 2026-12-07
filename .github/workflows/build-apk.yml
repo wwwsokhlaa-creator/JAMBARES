@@ -1,0 +1,95 @@
+name: Construire APK JAMBARE
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer JAMBARE
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Installer Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configurer Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Préparer les fichiers JAMBARE
+        run: |
+          mkdir -p www
+
+          cp index.html www/
+          cp style.css www/
+          cp app.js www/
+          cp manifest.webmanifest www/
+          cp sw.js www/
+          cp config.js www/
+          cp auth.js www/
+          cp admin.js www/
+          cp library.js www/
+          cp akd.js www/
+          cp akd-ui.js www/
+          cp akd.css www/
+          cp akd-plans.js www/
+          cp akd-plans.css www/
+
+          if [ -d assets ]; then
+            cp -r assets www/
+          fi
+
+          if [ -d icons ]; then
+            cp -r icons www/
+          fi
+
+      - name: Installer Capacitor
+        run: |
+          npm init -y
+          npm install --save-exact @capacitor/core@7 @capacitor/android@7
+          npm install --save-dev --save-exact @capacitor/cli@7
+
+      - name: Configurer JAMBARE Android
+        run: |
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "sn.jambare.app",
+            "appName": "JAMBARE",
+            "webDir": "www"
+          }
+          EOF
+
+      - name: Créer le projet Android
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Compiler APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Préparer APK JAMBARE
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/JAMBARE-V1.0-TEST.apk
+
+      - name: Publier APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JAMBARE-V1.0-APK-TEST
+          path: release/JAMBARE-V1.0-TEST.apk
+          retention-days: 30
