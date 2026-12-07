@@ -26,8 +26,17 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      
       - name: Configurer Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          test -d "$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          ls "$SDK_ROOT/platforms"
+          ls "$SDK_ROOT/build-tools"
+  
 
       - name: Installer Python
         uses: actions/setup-python@v5
