@@ -3302,6 +3302,9 @@
             INVALID_REASON:
                 "Motif de refus incorrect.",
 
+            PAYER_MISMATCH: "Le numéro du payeur ne correspond pas.",
+            INVALID_TRANSACTION_DATE: "Date du paiement invalide ou hors délai.",
+            INVALID_ORDER: "Commande incomplète ou invalide.",
             ACTIVATION_FAILED:
                 "Activation des crédits impossible."
         };
@@ -3467,6 +3470,13 @@
                 )
             );
 
+            card.append(
+                node("p", "Commande : " + payment.id),
+                node("p", "Numéro déclaré : " + (payment.payer_phone || "Non renseigné")),
+                node("p", "Création : " + (payment.order_created_at || "Non renseignée")),
+                node("p", "Expiration : " + (payment.order_expires_at || "Non renseignée"))
+            );
+
             const state = node(
                 "strong",
                 "EN ATTENTE DE VALIDATION"
@@ -3490,70 +3500,52 @@
 
             validate.onclick = () => {
                 if (busy || !visible(section)) return;
-
-                const reference = window.prompt(
-                    "Saisissez la référence réellement " +
-                    "constatée dans Wave Business."
-                );
-
+                if (!payment.payer_phone || !payment.order_created_at ||
+                    !payment.order_expires_at) {
+                    alert("Commande incomplète. Validation impossible.");
+                    return;
+                }
+                const reference = prompt("Référence réellement constatée dans Wave Business :");
                 if (reference === null) return;
-
-                const normalized =
-                    reference.trim().toUpperCase();
-
-                if (
-                    normalized !==
-                    payment.submitted_reference
-                ) {
-                    window.alert(
-                        "La référence ne correspond pas."
-                    );
-                    return;
+                const normalized = reference.trim().toUpperCase();
+                if (normalized !== payment.submitted_reference) {
+                    alert("La référence ne correspond pas."); return;
                 }
-
-                const received = window.prompt(
-                    "Montant réellement payé en FCFA " +
-                    "(avant les frais éventuels)."
-                );
-
+                const received = prompt("Montant réellement payé en FCFA avant frais :");
                 if (received === null) return;
-
-                if (!/^[0-9]+$/.test(received.trim())) {
-                    window.alert("Montant incorrect.");
-                    return;
+                const amount = Number(received);
+                if (!/^\d+$/.test(received.trim()) || !Number.isSafeInteger(amount) ||
+                    amount <= 0 || amount !== Number(payment.amount_fcfa)) {
+                    alert("Montant incorrect."); return;
                 }
-
-                const value = Number(received);
-
-                if (
-                    !Number.isSafeInteger(value) ||
-                    value !== Number(payment.amount_fcfa)
-                ) {
-                    window.alert(
-                        "Le montant ne correspond pas."
-                    );
-                    return;
+                const phone = prompt("Numéro complet du payeur constaté dans Wave Business :");
+                if (phone === null) return;
+                const cleaned = phone.trim().replace(/\s/g, "");
+                if (!/^(\+221|221)?[0-9]{9}$/.test(cleaned)) {
+                    alert("Numéro incorrect."); return;
                 }
-
-                if (!window.confirm(
-                    "Avez-vous vérifié dans Wave Business " +
-                    "la réception effective du paiement, " +
-                    "sa référence, sa date et l'identité " +
-                    "du payeur ?\n\n" +
-                    "Cette validation attribuera " +
-                    payment.questions_purchased +
-                    " crédits au compte concerné."
-                )) return;
-
-                action(
-                    section,
-                    "akd_owner_validate_wave_payment",
-                    {
-                        p_payment_id: payment.id,
-                        p_verified_reference: normalized,
-                        p_received_amount: value
-                    }
-                );
+                const verifiedPhone = "+221" + cleaned.slice(-9);
+                if (verifiedPhone !== payment.payer_phone) {
+                    alert("Le numéro ne correspond pas."); return;
+                }
+                const date = prompt("Date et heure réelles du paiement à Dakar : AAAA-MM-JJ HH:MM:SS");
+                if (date === null) return;
+                const value = date.trim();
+                const iso = value.replace(" ", "T") + "Z";
+                const t = Date.parse(iso);
+                if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ||
+                    !Number.isFinite(t) || new Date(t).toISOString().slice(0,19) !== value.replace(" ", "T") ||
+                    t < Date.parse(payment.order_created_at) || t > Date.parse(payment.order_expires_at) || t > Date.now()) {
+                    alert("Date invalide ou hors délai. Ne pas valider ; vérifier avec le support."); return;
+                }
+                if (!confirm("Confirmez uniquement après vérification directe dans Wave Business : paiement finalisé, marchand JAMBARE, devise XOF, référence, montant brut, numéro et date.\n\nAvez-vous aussi établi indépendamment le lien entre le payeur et le compte JAMBARE ? Une déclaration seule ne suffit pas. En cas de doute, annulez.\n\nCrédits : " + payment.questions_purchased)) return;
+                action(section, "akd_owner_validate_wave_order", {
+                    p_payment_id: payment.id,
+                    p_verified_reference: normalized,
+                    p_received_amount: amount,
+                    p_verified_phone: verifiedPhone,
+                    p_transaction_at: iso
+                });
             };
 
             reject.onclick = () => {
