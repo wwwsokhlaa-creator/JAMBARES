@@ -1,17 +1,24 @@
 
-/* JAMBARE - Offres AKD IA synchronisees */
+/* JAMBARE - AKD IA PREMIUM - WAVE BUSINESS */
 
 window.AKDPlans = (() => {
     "use strict";
 
     let version = 0;
+    let subscription = null;
+
+    const db = () => window.supabaseClient;
 
     function close() {
         version++;
-
         document.getElementById(
             "akd-plans-panel"
         )?.remove();
+    }
+
+    function money(value) {
+        return Number(value)
+            .toLocaleString("fr-FR") + " FCFA";
     }
 
     function formatDuration(hours) {
@@ -24,48 +31,414 @@ window.AKDPlans = (() => {
         return h + " heures";
     }
 
-    function renderPlan(container, plan) {
-        const card = document.createElement("div");
-        card.className = "akd-plan-card";
+    function element(tag, text, className) {
+        const node = document.createElement(tag);
 
-        const name = document.createElement("h3");
-        name.textContent = plan.name;
+        if (text !== undefined) {
+            node.textContent = text;
+        }
 
-        const price = document.createElement("div");
-        price.className = "akd-plan-price";
+        if (className) {
+            node.className = className;
+        }
 
-        price.textContent =
-            Number(plan.price_fcfa)
-                .toLocaleString("fr-FR") + " FCFA";
+        return node;
+    }
 
-        const questions = document.createElement("p");
+    function button(text, color, background) {
+        const node = element("button", text);
 
-        questions.textContent =
-            Number(plan.question_limit)
-                .toLocaleString("fr-FR") + " questions";
+        node.type = "button";
 
-        const duration = document.createElement("p");
+        Object.assign(node.style, {
+            width: "100%",
+            padding: "13px",
+            border: "0",
+            borderRadius: "9px",
+            fontWeight: "bold",
+            marginTop: "10px",
+            color: color,
+            background: background
+        });
 
-        duration.textContent =
-            "Validité : " +
-            formatDuration(plan.duration_hours);
+        return node;
+    }
 
-        const button = document.createElement("button");
+    function validWaveUrl(plan) {
+        try {
+            const url = new URL(
+                plan.wave_payment_url
+            );
 
-        button.type = "button";
-        button.className = "akd-plan-buy";
-        button.disabled = true;
-        button.textContent = "Bientôt disponible";
+            return (
+                url.protocol === "https:" &&
+                url.hostname === "pay.wave.com" &&
+                url.pathname ===
+                "/m/M_sn_bpLC-zi4xalB/c/sn/" &&
+                url.searchParams.get("amount") ===
+                String(plan.price_fcfa)
+            );
+        } catch {
+            return false;
+        }
+    }
 
-        card.append(
-            name,
-            price,
-            questions,
-            duration,
-            button
+    function errorMessage(error) {
+        const message = String(
+            error?.message || ""
         );
 
+        const errors = {
+            LOGIN_REQUIRED:
+                "Veuillez vous reconnecter.",
+
+            INVALID_REFERENCE:
+                "Référence Wave incorrecte.",
+
+            PLAN_UNAVAILABLE:
+                "Cette offre est indisponible.",
+
+            REFERENCE_ALREADY_USED:
+                "Cette référence a déjà été utilisée.",
+
+            ALREADY_SUBMITTED:
+                "Ce paiement a déjà été déclaré.",
+
+            TOO_MANY_PENDING_PAYMENTS:
+                "Vous avez déjà trois paiements en attente."
+        };
+
+        for (const key of Object.keys(errors)) {
+            if (message.includes(key)) {
+                return errors[key];
+            }
+        }
+
+        return "Opération impossible. Réessayez.";
+    }
+
+    function renderPlan(container, plan, panel) {
+        const card = element(
+            "div", undefined, "akd-plan-card"
+        );
+
+        const name = element("h3", plan.name);
+
+        const price = element(
+            "div",
+            money(plan.price_fcfa),
+            "akd-plan-price"
+        );
+
+        const questions = element(
+            "p",
+            Number(plan.question_limit)
+                .toLocaleString("fr-FR") +
+                " questions"
+        );
+
+        const duration = element(
+            "p",
+            "Validité : " +
+            formatDuration(plan.duration_hours)
+        );
+
+        card.append(
+            name, price, questions, duration
+        );
+
+        const enabled =
+            plan.purchase_enabled === true &&
+            validWaveUrl(plan);
+
+        const pay = button(
+            enabled
+                ? "Payer avec Wave"
+                : "Bientôt disponible",
+            "#ffffff",
+            enabled ? "#1da1f2" : "#52635a"
+        );
+
+        pay.disabled = !enabled;
+
+        card.appendChild(pay);
+
         container.appendChild(card);
+
+        if (!enabled) return;
+
+        const notice = element(
+            "p",
+            "Après paiement, saisissez la référence " +
+            "de transaction figurant sur votre reçu Wave."
+        );
+
+        notice.style.fontSize = "13px";
+
+        const reference = element("input");
+
+        reference.type = "text";
+        reference.placeholder = "Référence Wave";
+        reference.maxLength = 100;
+        reference.autocomplete = "off";
+
+        Object.assign(reference.style, {
+            width: "100%",
+            boxSizing: "border-box",
+            padding: "12px",
+            borderRadius: "8px",
+            border: "1px solid #718477",
+            marginTop: "8px"
+        });
+
+        const submit = button(
+            "Déclarer mon paiement",
+            "#10291f",
+            "#d4af37"
+        );
+
+        const status = element("p", "");
+
+        status.setAttribute("role", "status");
+
+        card.append(
+            notice,
+            reference,
+            submit,
+            status
+        );
+
+        pay.onclick = () => {
+            if (!validWaveUrl(plan)) return;
+
+            window.open(
+                plan.wave_payment_url,
+                "_blank",
+                "noopener,noreferrer"
+            );
+        };
+
+        submit.onclick = async () => {
+            const value = reference.value
+                .trim()
+                .toUpperCase();
+
+            if (!/^[A-Z0-9_-]{5,100}$/.test(value)) {
+                status.textContent =
+                    "Saisissez une référence Wave valide.";
+                return;
+            }
+
+            if (!window.confirm(
+                "Confirmer la déclaration de " +
+                money(plan.price_fcfa) + " ?"
+            )) return;
+
+            const currentVersion = version;
+
+            submit.disabled = true;
+            reference.disabled = true;
+
+            status.textContent =
+                "Envoi de votre déclaration...";
+
+            try {
+                const { data, error } =
+                    await db().rpc(
+                        "akd_submit_wave_payment",
+                        {
+                            p_plan_code: plan.code,
+                            p_reference: value
+                        }
+                    );
+
+                if (
+                    currentVersion !== version ||
+                    !panel.isConnected
+                ) return;
+
+                if (error) throw error;
+
+                if (data?.success !== true) {
+                    throw new Error("SUBMISSION_FAILED");
+                }
+
+                reference.value = "";
+
+                status.textContent =
+                    "Paiement déclaré. En attente " +
+                    "de vérification du propriétaire.";
+
+                await loadHistory(panel);
+
+            } catch (error) {
+                if (
+                    currentVersion !== version ||
+                    !panel.isConnected
+                ) return;
+
+                status.textContent =
+                    errorMessage(error);
+
+            } finally {
+                if (
+                    currentVersion === version &&
+                    panel.isConnected
+                ) {
+                    submit.disabled = false;
+                    reference.disabled = false;
+                }
+            }
+        };
+    }
+
+    async function loadHistory(panel) {
+        const container = panel.querySelector(
+            "#akd-wave-history"
+        );
+
+        const currentVersion = version;
+
+        container.replaceChildren(
+            element("p", "Chargement des paiements...")
+        );
+
+        try {
+            const client = db();
+
+            if (!client) {
+                throw new Error("LOGIN_REQUIRED");
+            }
+
+            const { data: authData, error: authError } =
+                await client.auth.getUser();
+
+            if (authError || !authData?.user) {
+                throw new Error("LOGIN_REQUIRED");
+            }
+
+            if (
+                currentVersion !== version ||
+                !panel.isConnected
+            ) return;
+
+            const { data, error } = await client
+                .from("akd_payments")
+                .select(
+                    "id,amount_fcfa,status," +
+                    "submitted_reference,submitted_at," +
+                    "questions_purchased,review_note"
+                )
+                .eq("user_id", authData.user.id)
+                .eq("payment_method", "wave")
+                .eq("verification_method", "manual")
+                .order("submitted_at", {
+                    ascending: false
+                })
+                .limit(50);
+
+            if (
+                currentVersion !== version ||
+                !panel.isConnected
+            ) return;
+
+            if (error) throw error;
+
+            container.replaceChildren();
+
+            if (!data?.length) {
+                container.appendChild(
+                    element(
+                        "p",
+                        "Aucun paiement déclaré."
+                    )
+                );
+
+                return;
+            }
+
+            const labels = {
+                pending: "En attente de validation",
+                paid: "Validé",
+                failed: "Refusé",
+                cancelled: "Annulé",
+                refunded: "Remboursé"
+            };
+
+            data.forEach(payment => {
+                const card = element(
+                    "div",
+                    undefined,
+                    "akd-plan-card"
+                );
+
+                const state = element(
+                    "strong",
+                    labels[payment.status] ||
+                    payment.status
+                );
+
+                state.style.color =
+                    payment.status === "paid"
+                        ? "#86efac"
+                        : payment.status === "failed"
+                        ? "#fca5a5"
+                        : "#d4af37";
+
+                card.append(
+                    element(
+                        "h3",
+                        money(payment.amount_fcfa)
+                    ),
+                    state,
+                    element(
+                        "p",
+                        Number(
+                            payment.questions_purchased || 0
+                        ) + " questions"
+                    ),
+                    element(
+                        "p",
+                        "Référence : " +
+                        (payment.submitted_reference || "—")
+                    )
+                );
+
+                if (payment.submitted_at) {
+                    card.appendChild(
+                        element(
+                            "p",
+                            new Date(payment.submitted_at)
+                                .toLocaleString("fr-FR", {
+                                    timeZone: "Africa/Dakar"
+                                })
+                        )
+                    );
+                }
+
+                if (payment.review_note) {
+                    card.appendChild(
+                        element("p", payment.review_note)
+                    );
+                }
+
+                container.appendChild(card);
+            });
+
+        } catch {
+            if (
+                currentVersion !== version ||
+                !panel.isConnected
+            ) return;
+
+            container.replaceChildren(
+                element(
+                    "p",
+                    "Historique indisponible. " +
+                    "Veuillez actualiser."
+                )
+            );
+        }
     }
 
     async function loadPlans(panel) {
@@ -85,65 +458,72 @@ window.AKDPlans = (() => {
 
         container.replaceChildren();
 
+        panel.querySelector(
+            "#akd-wave-history"
+        ).replaceChildren();
+
         refresh.disabled = true;
 
         status.textContent =
             "Chargement des offres...";
 
         try {
-            const db = window.supabaseClient;
-
-            if (!db) {
-                throw new Error(
-                    "Connexion indisponible."
-                );
+            if (!db()) {
+                throw new Error("LOGIN_REQUIRED");
             }
 
-            const { data, error } = await db.rpc(
-                "akd_get_preview_plans"
+            const { data, error } = await db().rpc(
+                "akd_get_wave_plans"
             );
 
-            if (requestVersion !== version ||
-                !panel.isConnected) return;
+            if (
+                requestVersion !== version ||
+                !panel.isConnected
+            ) return;
 
             if (error) throw error;
 
             if (!Array.isArray(data)) {
-                throw new Error(
-                    "Offres indisponibles."
-                );
-            }
-
-            if (!data.length) {
-                status.textContent =
-                    "Aucune offre disponible.";
-                return;
+                throw new Error("INVALID_PLANS");
             }
 
             data.forEach(plan => {
-                renderPlan(container, plan);
+                renderPlan(container, plan, panel);
             });
 
-            status.textContent =
-                "Offres actualisées.";
+            const available = data.some(plan =>
+                plan.purchase_enabled === true &&
+                validWaveUrl(plan)
+            );
 
-        } catch (error) {
-            if (requestVersion !== version ||
-                !panel.isConnected) return;
+            status.textContent = available
+                ? "Offres actualisées."
+                : "Paiements Wave en préparation.";
+
+            panel.querySelector(
+                "#akd-wave-availability"
+            ).textContent = available
+                ? "Wave — Disponible"
+                : "Wave — En préparation";
+
+            await loadHistory(panel);
+
+        } catch {
+            if (
+                requestVersion !== version ||
+                !panel.isConnected
+            ) return;
 
             container.replaceChildren();
 
             status.textContent =
-                "Impossible de charger les offres. " +
-                "Vérifiez votre connexion et réessayez.";
-
-            console.error(
-                "AKD PREMIUM :", error
-            );
+                "Impossible de charger les offres.";
 
         } finally {
-            if (requestVersion === version &&
-                panel.isConnected) {
+            if (
+                requestVersion === version &&
+                panel.isConnected
+            ) {
                 refresh.disabled = false;
             }
         }
@@ -152,8 +532,7 @@ window.AKDPlans = (() => {
     function open() {
         close();
 
-        const panel =
-            document.createElement("section");
+        const panel = element("section");
 
         panel.id = "akd-plans-panel";
         panel.className = "akd-plans-panel";
@@ -180,7 +559,6 @@ window.AKDPlans = (() => {
                     </div>
 
                     <p>5 questions par jour</p>
-
                     <p>Renouvellement quotidien</p>
                 </div>
 
@@ -205,16 +583,14 @@ window.AKDPlans = (() => {
                 </p>
 
                 <div id="akd-dynamic-plans"
-                    style="
-                        display:grid;
-                        gap:15px;
-                    ">
+                    style="display:grid;gap:15px;">
                 </div>
 
                 <div class="akd-payment-methods">
                     <h3>Moyens de paiement</h3>
 
-                    <div class="akd-payment-wave">
+                    <div class="akd-payment-wave"
+                        id="akd-wave-availability">
                         Wave — En préparation
                     </div>
 
@@ -224,10 +600,35 @@ window.AKDPlans = (() => {
                 </div>
 
                 <p class="akd-plans-notice">
-                    Les tarifs sont provisoires.
-                    Aucun paiement n'est actuellement
-                    accepté.
+                    Les crédits sont attribués après
+                    vérification du paiement.
+                    Ne communiquez jamais votre
+                    code secret Wave.
                 </p>
+
+                <h2>Mes paiements</h2>
+
+                <button type="button"
+                    id="akd-wave-refresh"
+                    style="
+                        width:100%;
+                        padding:12px;
+                        background:#d4af37;
+                        color:#10291f;
+                        border:0;
+                        border-radius:8px;
+                        font-weight:bold;
+                    ">
+                    Actualiser mes paiements
+                </button>
+
+                <div id="akd-wave-history"
+                    style="
+                        display:grid;
+                        gap:12px;
+                        margin-top:12px;
+                    ">
+                </div>
 
             </div>
         `;
@@ -242,22 +643,31 @@ window.AKDPlans = (() => {
             "#akd-plans-refresh"
         ).onclick = () => loadPlans(panel);
 
+        panel.querySelector(
+            "#akd-wave-refresh"
+        ).onclick = () => loadHistory(panel);
+
         loadPlans(panel);
     }
 
     function watchSession() {
-        const db = window.supabaseClient;
+        const client = db();
 
-        if (db) {
-            db.auth.onAuthStateChange((event) => {
+        if (!client || subscription) return;
+
+        const { data } =
+            client.auth.onAuthStateChange(event => {
                 if (
                     event === "SIGNED_OUT" ||
-                    event === "SIGNED_IN"
+                    event === "SIGNED_IN" ||
+                    event === "USER_UPDATED" ||
+                    event === "INITIAL_SESSION"
                 ) {
                     close();
                 }
             });
-        }
+
+        subscription = data.subscription;
     }
 
     if (document.readyState === "loading") {
@@ -269,4 +679,5 @@ window.AKDPlans = (() => {
     }
 
     return { open, close };
+
 })();
