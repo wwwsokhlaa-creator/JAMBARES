@@ -3195,3 +3195,633 @@
 
 })();
 
+/* JAMBARE - GESTION DES PAIEMENTS WAVE */
+
+(() => {
+    "use strict";
+
+    const ID = "akd-wave-admin";
+    const db = () => window.supabaseClient;
+
+    let version = 0;
+    let busy = false;
+    let bound = null;
+
+    function node(tag, text) {
+        const el = document.createElement(tag);
+        if (text !== undefined) {
+            el.textContent = text;
+        }
+        return el;
+    }
+
+    function money(value) {
+        return Number(value)
+            .toLocaleString("fr-FR") + " FCFA";
+    }
+
+    function button(text, background, color) {
+        const el = node("button", text);
+        el.type = "button";
+
+        Object.assign(el.style, {
+            width: "100%",
+            padding: "13px",
+            marginTop: "8px",
+            border: "0",
+            borderRadius: "8px",
+            fontWeight: "bold",
+            background,
+            color
+        });
+
+        return el;
+    }
+
+    function visible(section) {
+        return section.isConnected &&
+            section.open &&
+            !document.hidden &&
+            section.getClientRects().length > 0;
+    }
+
+    function clear(section) {
+        version++;
+        busy = false;
+
+        section.querySelector(
+            ".wave-list"
+        ).replaceChildren();
+
+        section.querySelector(
+            ".wave-count"
+        ).textContent = "—";
+
+        section.querySelector(
+            ".wave-status"
+        ).textContent =
+            "Actualisation nécessaire.";
+
+        section.querySelector(
+            ".wave-refresh"
+        ).disabled = false;
+    }
+
+    function valid(section, current) {
+        return current === version &&
+            visible(section);
+    }
+
+    function errorMessage(error) {
+        const message = String(
+            error?.message || ""
+        );
+
+        const errors = {
+            ACCESS_DENIED:
+                "Accès réservé au propriétaire.",
+
+            REFERENCE_MISMATCH:
+                "La référence ne correspond pas.",
+
+            AMOUNT_MISMATCH:
+                "Le montant ne correspond pas.",
+
+            REFERENCE_ALREADY_USED:
+                "Cette référence est déjà utilisée.",
+
+            PAYMENT_ALREADY_PROCESSED:
+                "Ce paiement a déjà été traité.",
+
+            PAYMENT_NOT_PENDING:
+                "Ce paiement n'est plus en attente.",
+
+            INVALID_REFERENCE:
+                "Référence incorrecte.",
+
+            INVALID_REASON:
+                "Motif de refus incorrect.",
+
+            ACTIVATION_FAILED:
+                "Activation des crédits impossible."
+        };
+
+        for (const key of Object.keys(errors)) {
+            if (message.includes(key)) {
+                return errors[key];
+            }
+        }
+
+        if (error?.code === "23505") {
+            return "Transaction déjà utilisée.";
+        }
+
+        return "Opération impossible. Actualisez.";
+    }
+
+    async function action(
+        section, rpc, parameters
+    ) {
+        if (busy || !visible(section)) return;
+
+        busy = true;
+
+        const current = ++version;
+
+        const status = section.querySelector(
+            ".wave-status"
+        );
+
+        const refresh = section.querySelector(
+            ".wave-refresh"
+        );
+
+        section.querySelectorAll("button")
+            .forEach(b => b.disabled = true);
+
+        status.textContent =
+            "Traitement en cours...";
+
+        try {
+            const { data, error } =
+                await db().rpc(rpc, parameters);
+
+            if (!valid(section, current)) return;
+
+            if (error) throw error;
+
+            if (data?.success !== true) {
+                throw new Error("ACTION_FAILED");
+            }
+
+            busy = false;
+
+            await load(section);
+
+            if (visible(section)) {
+                status.textContent =
+                    "Opération enregistrée. " +
+                    status.textContent;
+            }
+
+        } catch (error) {
+            if (!valid(section, current)) return;
+
+            status.textContent =
+                errorMessage(error);
+
+        } finally {
+            if (current === version) {
+                busy = false;
+
+                section.querySelectorAll("button")
+                    .forEach(b => b.disabled = false);
+
+                refresh.disabled = false;
+            }
+        }
+    }
+
+    function render(section, payments) {
+        const list = section.querySelector(
+            ".wave-list"
+        );
+
+        list.replaceChildren();
+
+        section.querySelector(
+            ".wave-count"
+        ).textContent =
+            payments.length === 100
+                ? "100 ou plus"
+                : String(payments.length);
+
+        if (!payments.length) {
+            list.appendChild(
+                node(
+                    "p",
+                    "Aucun paiement Wave en attente."
+                )
+            );
+            return;
+        }
+
+        payments.forEach(payment => {
+            const card = node("div");
+
+            Object.assign(card.style, {
+                padding: "15px",
+                marginTop: "12px",
+                border: "1px solid #587060",
+                borderRadius: "10px",
+                background: "#203d2e",
+                color: "#ffffff",
+                overflowWrap: "anywhere"
+            });
+
+            const title = node(
+                "h3",
+                payment.plan_name || "Pass AKD IA"
+            );
+
+            title.style.color = "#d4af37";
+
+            const amount = node(
+                "h2",
+                money(payment.amount_fcfa)
+            );
+
+            amount.style.color = "#d4af37";
+
+            card.append(
+                title,
+                amount,
+                node(
+                    "p",
+                    payment.questions_purchased +
+                    " questions"
+                ),
+                node(
+                    "p",
+                    "Durée : " +
+                    payment.duration_hours +
+                    " heures"
+                ),
+                node(
+                    "p",
+                    "Utilisateur : " +
+                    payment.user_id
+                ),
+                node(
+                    "p",
+                    "Référence déclarée : " +
+                    payment.submitted_reference
+                ),
+                node(
+                    "p",
+                    "Déclaration : " +
+                    new Date(payment.submitted_at)
+                        .toLocaleString("fr-FR", {
+                            timeZone: "Africa/Dakar"
+                        })
+                )
+            );
+
+            const state = node(
+                "strong",
+                "EN ATTENTE DE VALIDATION"
+            );
+
+            state.style.color = "#facc15";
+
+            card.appendChild(state);
+
+            const validate = button(
+                "Valider le paiement",
+                "#166534",
+                "#ffffff"
+            );
+
+            const reject = button(
+                "Refuser la déclaration",
+                "#991b1b",
+                "#ffffff"
+            );
+
+            validate.onclick = () => {
+                if (busy || !visible(section)) return;
+
+                const reference = window.prompt(
+                    "Saisissez la référence réellement " +
+                    "constatée dans Wave Business."
+                );
+
+                if (reference === null) return;
+
+                const normalized =
+                    reference.trim().toUpperCase();
+
+                if (
+                    normalized !==
+                    payment.submitted_reference
+                ) {
+                    window.alert(
+                        "La référence ne correspond pas."
+                    );
+                    return;
+                }
+
+                const received = window.prompt(
+                    "Montant réellement payé en FCFA " +
+                    "(avant les frais éventuels)."
+                );
+
+                if (received === null) return;
+
+                if (!/^[0-9]+$/.test(received.trim())) {
+                    window.alert("Montant incorrect.");
+                    return;
+                }
+
+                const value = Number(received);
+
+                if (
+                    !Number.isSafeInteger(value) ||
+                    value !== Number(payment.amount_fcfa)
+                ) {
+                    window.alert(
+                        "Le montant ne correspond pas."
+                    );
+                    return;
+                }
+
+                if (!window.confirm(
+                    "Avez-vous vérifié dans Wave Business " +
+                    "la réception effective du paiement, " +
+                    "sa référence, sa date et l'identité " +
+                    "du payeur ?\n\n" +
+                    "Cette validation attribuera " +
+                    payment.questions_purchased +
+                    " crédits au compte concerné."
+                )) return;
+
+                action(
+                    section,
+                    "akd_owner_validate_wave_payment",
+                    {
+                        p_payment_id: payment.id,
+                        p_verified_reference: normalized,
+                        p_received_amount: value
+                    }
+                );
+            };
+
+            reject.onclick = () => {
+                if (busy || !visible(section)) return;
+
+                const reason = window.prompt(
+                    "Motif du refus :"
+                );
+
+                if (reason === null) return;
+
+                if (
+                    reason.trim().length < 3 ||
+                    reason.length > 500
+                ) {
+                    window.alert(
+                        "Saisissez un motif de 3 à 500 caractères."
+                    );
+                    return;
+                }
+
+                if (!window.confirm(
+                    "Refuser cette déclaration ? " +
+                    "Cette opération ne rembourse " +
+                    "pas automatiquement l'argent."
+                )) return;
+
+                action(
+                    section,
+                    "akd_owner_reject_wave_payment",
+                    {
+                        p_payment_id: payment.id,
+                        p_reason: reason.trim()
+                    }
+                );
+            };
+
+            card.append(validate, reject);
+            list.appendChild(card);
+        });
+    }
+
+    async function load(section) {
+        if (busy || !visible(section)) return;
+
+        busy = true;
+
+        const current = ++version;
+
+        const status = section.querySelector(
+            ".wave-status"
+        );
+
+        const refresh = section.querySelector(
+            ".wave-refresh"
+        );
+
+        refresh.disabled = true;
+
+        section.querySelector(
+            ".wave-list"
+        ).replaceChildren();
+
+        section.querySelector(
+            ".wave-count"
+        ).textContent = "—";
+
+        status.textContent =
+            "Chargement des paiements Wave...";
+
+        try {
+            if (!db()) {
+                throw new Error("ACCESS_DENIED");
+            }
+
+            const { data, error } =
+                await db().rpc(
+                    "akd_owner_pending_wave_payments"
+                );
+
+            if (!valid(section, current)) return;
+
+            if (error) throw error;
+
+            if (
+                data?.success !== true ||
+                !Array.isArray(data.payments)
+            ) {
+                throw new Error("INVALID_RESPONSE");
+            }
+
+            render(section, data.payments);
+
+            status.textContent =
+                "Dernière actualisation : " +
+                new Date().toLocaleTimeString(
+                    "fr-FR",
+                    { timeZone: "Africa/Dakar" }
+                );
+
+        } catch (error) {
+            if (!valid(section, current)) return;
+
+            status.textContent =
+                errorMessage(error);
+
+        } finally {
+            if (current === version) {
+                busy = false;
+                refresh.disabled = false;
+            }
+        }
+    }
+
+    function install() {
+        const owner = document.getElementById(
+            "jambare-admin"
+        );
+
+        const anchor = document.getElementById(
+            "jambare-finance"
+        );
+
+        if (
+            !owner ||
+            !anchor ||
+            !owner.contains(anchor) ||
+            document.getElementById(ID)
+        ) return;
+
+        const section = node("details");
+
+        section.id = ID;
+
+        Object.assign(section.style, {
+            background: "#10291f",
+            color: "#ffffff",
+            border: "1px solid #d4af37",
+            borderRadius: "12px",
+            padding: "15px",
+            marginTop: "15px"
+        });
+
+        section.innerHTML = `
+            <summary style="
+                color:#d4af37;
+                font-weight:bold;
+                cursor:pointer;
+            ">
+                GESTION DES PAIEMENTS WAVE
+            </summary>
+
+            <p>Paiements déclarés en attente</p>
+
+            <h2 class="wave-count"
+                style="color:#d4af37;">
+                —
+            </h2>
+
+            <button type="button"
+                class="wave-refresh"
+                style="
+                    width:100%;
+                    padding:13px;
+                    border:0;
+                    border-radius:8px;
+                    background:#d4af37;
+                    color:#10291f;
+                    font-weight:bold;
+                ">
+                Actualiser les paiements
+            </button>
+
+            <p class="wave-status" role="status">
+                Actualisation nécessaire.
+            </p>
+
+            <div class="wave-list"></div>
+
+            <p style="font-size:12px;">
+                Vérifiez chaque transaction dans
+                Wave Business avant de la valider.
+                Une déclaration ou une capture
+                seule ne constitue pas une preuve
+                de paiement.
+            </p>
+        `;
+
+        anchor.insertAdjacentElement(
+            "afterend", section
+        );
+
+        section.querySelector(
+            ".wave-refresh"
+        ).onclick = () => load(section);
+
+        section.addEventListener(
+            "toggle", () => {
+                clear(section);
+
+                if (visible(section)) {
+                    load(section);
+                }
+            }
+        );
+    }
+
+    function watchAuth() {
+        const client = db();
+
+        if (!client || bound === client) return;
+
+        bound = client;
+
+        client.auth.onAuthStateChange(event => {
+            if (
+                event === "SIGNED_OUT" ||
+                event === "SIGNED_IN" ||
+                event === "USER_UPDATED" ||
+                event === "INITIAL_SESSION"
+            ) {
+                const section =
+                    document.getElementById(ID);
+
+                if (section) {
+                    clear(section);
+                    section.open = false;
+                }
+            }
+        });
+    }
+
+    function start() {
+        install();
+        watchAuth();
+
+        new MutationObserver(() => {
+            install();
+            watchAuth();
+        }).observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        document.addEventListener(
+            "visibilitychange", () => {
+                const section =
+                    document.getElementById(ID);
+
+                if (!section) return;
+
+                clear(section);
+
+                if (visible(section)) {
+                    load(section);
+                }
+            }
+        );
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener(
+            "DOMContentLoaded", start
+        );
+    } else {
+        start();
+    }
+
+})();
+
+
