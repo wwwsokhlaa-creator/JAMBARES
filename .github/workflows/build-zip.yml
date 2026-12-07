@@ -1,4 +1,3 @@
-
 name: Construire le ZIP JAMBARE
 
 on:
@@ -25,11 +24,45 @@ jobs:
           test -f app.js
           test -f manifest.webmanifest
           test -f sw.js
+          test -f config.js
+          test -f auth.js
+          test -f admin.js
+          test -f library.js
+          test -f akd.js
+          test -f akd-ui.js
+          test -f akd.css
+          test -f akd-plans.js
+          test -f akd-plans.css
+
+      - name: Préparer JAMBARE
+        run: |
+          mkdir -p dist
+
+          cp index.html dist/
+          cp style.css dist/
+          cp app.js dist/
+          cp manifest.webmanifest dist/
+          cp sw.js dist/
+          cp config.js dist/
+          cp auth.js dist/
+          cp admin.js dist/
+          cp library.js dist/
+          cp akd.js dist/
+          cp akd-ui.js dist/
+          cp akd.css dist/
+          cp akd-plans.js dist/
+          cp akd-plans.css dist/
+
+          if [ -d assets ]; then
+            cp -r assets dist/
+          fi
+
+          if [ -d icons ]; then
+            cp -r icons dist/
+          fi
 
       - name: Créer le ZIP
         run: |
-          mkdir -p dist
-          cp index.html style.css app.js manifest.webmanifest sw.js dist/
           cd dist
           zip -r ../JAMBARE.zip .
 
