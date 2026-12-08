@@ -430,67 +430,83 @@ Deno.serve(async (req) => {
         })
       ).length + 512;
 
-    const { data: apiBudget, error: apiBudgetError } =
-      await admin.rpc("akd_reserve_api_budget", {
-        p_request_id: requestId,
-        p_input_tokens: estimatedInputTokens,
-        p_output_tokens: 1536,
-      });
+    let response!: Response;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      stage = "api_budget";
+      const { data: apiBudget, error: apiBudgetError } =
+        await admin.rpc("akd_reserve_api_budget", {
+          p_request_id: requestId,
+          p_input_tokens: estimatedInputTokens,
+          p_output_tokens: 1536,
+        });
 
-    if (apiBudgetError) {
-      throw new Error("API_BUDGET_ERROR");
-    }
-
-    if (!apiBudget?.allowed) {
-      await refund();
-
-      return reply({
-        success: false,
-        error: apiBudget?.reason || "API_LIMIT",
-        message:
-          "AKD IA a atteint sa limite de consommation. Veuillez réessayer ultérieurement.",
-        charged: false,
-      }, 429);
-    }
-
-    apiUsageId = apiBudget.usage_id;
-
-    if (!apiUsageId) {
-      throw new Error("API_BUDGET_ERROR");
-    }
-
-    stage = "gemini_fetch";
-
-    const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": gemini,
-        },
-        signal: AbortSignal.timeout(90000),
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: SYSTEM }],
-          },
-          contents,
-          generationConfig: {
-            temperature: 0.3,
-            thinkingConfig: {
-              thinkingLevel: "minimal",
-            },
-            maxOutputTokens: 1536,
-            responseMimeType: "application/json",
-          },
-        }),
+      if (apiBudgetError) {
+        throw new Error("API_BUDGET_ERROR");
       }
-    );
 
-    if (!response.ok) {
-      geminiHttpStatus = response.status;
-      console.error("AKD_GEMINI_HTTP", response.status);
-      throw new Error("GEMINI_ERROR");
+      if (!apiBudget?.allowed) {
+        await refund();
+
+        return reply({
+          success: false,
+          error: apiBudget?.reason || "API_LIMIT",
+          message:
+            "AKD IA a atteint sa limite de consommation. Veuillez réessayer ultérieurement.",
+          charged: false,
+        }, 429);
+      }
+
+      apiUsageId = apiBudget.usage_id;
+      geminiHttpStatus = null;
+
+      if (!apiUsageId) {
+        throw new Error("API_BUDGET_ERROR");
+      }
+
+      stage = "gemini_fetch";
+
+      response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": gemini,
+          },
+          signal: AbortSignal.timeout(Math.max(1, 90000 - (Date.now() - started))),
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: SYSTEM }],
+            },
+            contents,
+            generationConfig: {
+              temperature: 0.3,
+              thinkingConfig: {
+                thinkingLevel: "minimal",
+              },
+              maxOutputTokens: 1536,
+              responseMimeType: "application/json",
+            },
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        geminiHttpStatus = response.status;
+        console.error("AKD_GEMINI_HTTP", response.status);
+        if (response.status === 503 && attempt < 3 && Date.now() - started < 20000) {
+          await response.body?.cancel();
+          await finalizeApiUsage("error");
+          apiUsageId = null;
+          apiFinalized = false;
+          apiMetadata = null;
+          await new Promise(resolve => setTimeout(resolve, attempt === 1 ? 2000 : 5000));
+          continue;
+        }
+        throw new Error("GEMINI_ERROR");
+      }
+
+      break;
     }
 
     stage = "gemini_parse";
@@ -742,7 +758,7 @@ Deno.serve(async (req) => {
       error: "AKD_TEMPORARILY_UNAVAILABLE",
       refund_pending: refundPending,
       message:
-        "AKD IA est temporairement indisponible.",
+        "AKD IA est temporairement indisponible. Veuillez réessayer dans quelques instants.",
     }, 503);
   }
 });
