@@ -3,13 +3,10 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ASSISTANT = "ABDOUL KHADRE DIOP IA";
 
-const cors = {
-  "Access-Control-Allow-Origin":
-    "https://wwwsokhlaa-creator.github.io",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const allowedOrigins = new Set([
+  "https://wwwsokhlaa-creator.github.io",
+  "https://localhost",
+]);
 
 const SYSTEM = `
 Tu es ABDOUL KHADRE DIOP IA (AKD IA),
@@ -53,6 +50,17 @@ utilise accepted=false et une réponse adaptée.
 `;
 
 Deno.serve(async (req) => {
+  const origin = req.headers.get("Origin");
+  const cors: Record<string, string> = {
+    "Access-Control-Allow-Headers":
+      "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+  if (origin && allowedOrigins.has(origin)) {
+    cors["Access-Control-Allow-Origin"] = origin;
+  }
+
   const reply = (data: object, status = 200) =>
     Response.json(data, {
       status,
