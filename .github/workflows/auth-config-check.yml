@@ -1,0 +1,30 @@
+name: Verifier configuration Auth JAMBARE
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-auth:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verifier les parametres
+        env:
+          TOKEN: ${{ secrets.SUPABASE_AUTH_CONFIG_TOKEN }}
+          PROJECT_REF: bjntikycmkojgthouadz
+        run: |
+          set -euo pipefail
+
+          curl --fail --silent --show-error \
+            "https://api.supabase.com/v1/projects/${PROJECT_REF}/config/auth" \
+            -H "Authorization: Bearer ${TOKEN}" |
+          jq '{
+            external_phone_enabled,
+            sms_autoconfirm,
+            external_email_enabled,
+            mailer_autoconfirm,
+            disable_signup
+          }'
