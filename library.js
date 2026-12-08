@@ -94,6 +94,7 @@
   let pdfTask = null;
   let pdfRender = null;
   let pdfLibrary = null;
+  let pdfObserver = null;
   let bypassFormation = false;
 
   const objectUrls = new Set();
@@ -133,6 +134,7 @@
   }
 
   function clearViewer() {
+    if (pdfObserver) { pdfObserver.disconnect(); pdfObserver = null; }
     if (pdfRender) {
       try {
         pdfRender.cancel();
@@ -383,7 +385,7 @@
   }
 
   async function renderPdf(
-    blob, area, status, token
+    blob, area, status, token, filePath
   ) {
     status.textContent =
       "Chargement du lecteur PDF...";
@@ -413,287 +415,132 @@
 
     if (!active(token)) return;
 
-    let pageNumber = 1;
-    let zoom = 1;
-    let busy = false;
-
     const info = el("p");
-
     const frame = el("div");
-
-    frame.style.cssText =
-      "overflow:auto;width:100%;" +
-      "background:#ddd;padding:5px;" +
-      "box-sizing:border-box;";
-
-    const canvas = el("canvas");
-
-    canvas.style.cssText =
-      "display:block;margin:auto;" +
-      "background:white;max-width:none;";
-
-    frame.append(canvas);
-
-    const pageInput = el("input");
-
-    pageInput.type = "number";
-    pageInput.min = "1";
-    pageInput.max = String(pdf.numPages);
-    pageInput.value = "1";
-    pageInput.style.width = "75px";
-
-    pageInput.setAttribute(
-      "aria-label",
-      "Numéro de page"
-    );
-
-    const previous = button(
-      "← Précédente",
-      () => {
-        if (!busy && pageNumber > 1) {
-          pageNumber--;
-          draw();
-        }
-      }
-    );
-
-    const next = button(
-      "Suivante →",
-      () => {
-        if (
-          !busy &&
-          pageNumber < pdf.numPages
-        ) {
-          pageNumber++;
-          draw();
-        }
-      }
-    );
-
-    const minus = button(
-      "Zoom −",
-      () => {
-        if (!busy) {
-          zoom = Math.max(
-            0.5, zoom - 0.25
-          );
-
-          draw();
-        }
-      }
-    );
-
-    const plus = button(
-      "Zoom +",
-      () => {
-        if (!busy) {
-          zoom = Math.min(
-            3, zoom + 0.25
-          );
-
-          draw();
-        }
-      }
-    );
-
-    const fit = button(
-      "Ajuster",
-      () => {
-        if (!busy) {
-          zoom = 1;
-          draw();
-        }
-      }
-    );
-
-    const go = button(
-      "Aller",
-      () => {
-        const n = Number(pageInput.value);
-
-        if (
-          !busy &&
-          Number.isInteger(n) &&
-          n >= 1 &&
-          n <= pdf.numPages
-        ) {
-          pageNumber = n;
-          draw();
-        }
-      }
-    );
-
+    frame.style.cssText = "overflow:auto;width:100%;height:72dvh;background:#ddd;padding:5px;overscroll-behavior:contain;touch-action:pan-x pan-y;overflow-anchor:none;position:relative;";
+    frame.tabIndex = 0;
+    frame.setAttribute("aria-label", "Lecteur PDF à défilement continu");
+    const input = el("input");
+    input.type = "number"; input.min = "1"; input.max = String(pdf.numPages);
+    input.style.width = "85px"; input.setAttribute("aria-label", "Numéro de page");
     const controls = el("div");
-
-    controls.style.cssText =
-      "padding:10px;background:#eef2ee;" +
-      "border-radius:10px;margin:12px 0;";
-
-    controls.append(
-      info,
-      previous,
-      next,
-      minus,
-      plus,
-      fit,
-      pageInput,
-      go
-    );
-
-    area.append(
-      controls,
-      button("Plein écran", () => {
-        if (frame.requestFullscreen) {
-          frame.requestFullscreen()
-            .catch(() =>
-              alert(
-                "Plein écran indisponible."
-              )
-            );
-        }
-      }),
-      frame
-    );
-
-    const buttons = [
-      previous, next,
-      minus, plus, fit, go
-    ];
-
-    async function draw() {
-      if (busy || !active(token)) return;
-
-      busy = true;
-
-      buttons.forEach(b => {
-        b.disabled = true;
-      });
-
-      let page = null;
-
+    const first = await pdf.getPage(1);
+    if (!active(token)) return;
+    const initial = first.getViewport({scale:1});
+    const aspect = initial.height / initial.width;
+    first.cleanup();
+    let zoom = 1, current = 1, running = false, scheduled = false, revision = 0;
+    const pages = [], rendered = new Map();
+    const ratios = new Map();
+    const key = "jambare-pdf-page:" + filePath;
+    try { current = Math.max(1, Math.min(pdf.numPages, Number(localStorage.getItem(key)) || 1)); } catch {}
+    current = Math.floor(current);
+    function width() { return Math.max(100, frame.clientWidth - 10) * zoom; }
+    function size(n) {
+      const box = pages[n-1];
+      box.style.width = width() + "px";
+      box.style.height = width() * (ratios.get(n) || aspect) + "px";
+    }
+    for (let n=1;n<=pdf.numPages;n++) {
+      const box = el("div");
+      box.style.cssText = "background:white;margin:0 auto 8px;position:relative;flex:none;";
+      box.setAttribute("aria-label", "Page " + n);
+      pages.push(box); frame.append(box);
+    }
+    function jump(n) {
+      n = Math.max(1, Math.min(pdf.numPages, Math.floor(n || 1)));
+      frame.scrollTop = pages[n-1].offsetTop - pages[0].offsetTop;
+      schedule();
+    }
+    function locate() {
+      const y = frame.scrollTop + Math.min(frame.clientHeight/3, 120);
+      const base = pages[0].offsetTop;
+      let lo=0, hi=pages.length-1;
+      while(lo<hi) { const m=Math.floor((lo+hi+1)/2); if(pages[m].offsetTop-base<=y) lo=m; else hi=m-1; }
+      return lo+1;
+    }
+    function discard(n) {
+      const c = rendered.get(n); if(c) { c.remove(); c.width=0; c.height=0; rendered.delete(n); }
+    }
+    function resize(z) {
+      const n=locate(), old=zoom;
+      const fraction=(frame.scrollTop-(pages[n-1].offsetTop-pages[0].offsetTop))/Math.max(1,pages[n-1].offsetHeight);
+      zoom=Math.max(1,Math.min(4,z)); if(old===zoom) return;
+      revision++; if(pdfRender) { try {pdfRender.cancel();} catch {} }
+      for(const n of rendered.keys()) discard(n);
+      pages.forEach((_,i)=>size(i+1));
+      frame.scrollTop=pages[n-1].offsetTop-pages[0].offsetTop+fraction*pages[n-1].offsetHeight;
+      schedule();
+    }
+    function schedule() {
+      if(scheduled || !active(token)) return;
+      scheduled=true; requestAnimationFrame(()=>{scheduled=false; update();});
+    }
+    async function update() {
+      if(!active(token)||!frame.isConnected) return;
+      current=locate(); info.textContent=`Page ${current} / ${pdf.numPages} — Zoom ${Math.round(zoom*100)} %`;
+      if(document.activeElement!==input) input.value=String(current);
+      try {localStorage.setItem(key,String(current));} catch {}
+      const wanted=[];
+      const base=pages[0].offsetTop;
+      for(let n=Math.max(1,current-2);n<=Math.min(pdf.numPages,current+8);n++) {
+        const box=pages[n-1], top=box.offsetTop-base;
+        if(top+box.offsetHeight>=frame.scrollTop-frame.clientHeight/2 && top<=frame.scrollTop+frame.clientHeight*1.5) wanted.push(n);
+      }
+      for(const n of rendered.keys()) if(!wanted.includes(n)) discard(n);
+      if(running) return;
+      const n=wanted.find(n=>!rendered.has(n)); if(!n) return;
+      running=true; const rev=revision; let page, render, canvas; let failed=false;
       try {
-        status.textContent =
-          "Chargement de la page " +
-          pageNumber + "...";
-
-        page = await pdf.getPage(pageNumber);
-
-        if (!active(token)) return;
-
-        const original =
-          page.getViewport({ scale: 1 });
-
-        const width =
-          Math.max(
-            180, frame.clientWidth - 10
-          );
-
-        const viewport = page.getViewport({
-          scale: width /
-            original.width * zoom
-        });
-
-        const ratio = Math.min(
-          window.devicePixelRatio || 1,
-          2,
-          4096 / Math.max(
-            viewport.width,
-            viewport.height
-          ),
-          Math.sqrt(
-            12000000 /
-            (
-              viewport.width *
-              viewport.height
-            )
-          )
-        );
-
-        canvas.width = Math.max(
-          1,
-          Math.floor(
-            viewport.width * ratio
-          )
-        );
-
-        canvas.height = Math.max(
-          1,
-          Math.floor(
-            viewport.height * ratio
-          )
-        );
-
-        canvas.style.width =
-          viewport.width + "px";
-
-        canvas.style.height =
-          viewport.height + "px";
-
-        const render = page.render({
-          canvasContext:
-            canvas.getContext("2d"),
-
-          viewport,
-
-          transform: [
-            ratio, 0, 0, ratio, 0, 0
-          ]
-        });
-
-        pdfRender = render;
-
-        await render.promise;
-
-        if (pdfRender === render) {
-          pdfRender = null;
-        }
-
-        if (!active(token)) return;
-
-        info.textContent =
-          "Page " + pageNumber +
-          " / " + pdf.numPages +
-          " — Zoom " +
-          Math.round(zoom * 100) +
-          " %";
-
-        pageInput.value =
-          String(pageNumber);
-
-        status.textContent =
-          "PDF prêt à consulter.";
-
-      } catch (error) {
-        if (active(token)) {
-          status.textContent =
-            "Erreur PDF : " +
-            error.message;
-        }
-
+        page=await pdf.getPage(n);
+        if(!active(token)||rev!==revision||!frame.isConnected) return;
+        const original=page.getViewport({scale:1});
+        ratios.set(n,original.height/original.width);
+        const box=pages[n-1], oldHeight=box.offsetHeight;
+        size(n); if(n<current) frame.scrollTop+=box.offsetHeight-oldHeight;
+        const viewport=page.getViewport({scale:width()/original.width});
+        const ratio=Math.min(devicePixelRatio||1,2,4096/Math.max(viewport.width,viewport.height),Math.sqrt(3000000/(viewport.width*viewport.height)));
+        canvas=el("canvas"); canvas.width=Math.max(1,Math.floor(viewport.width*ratio)); canvas.height=Math.max(1,Math.floor(viewport.height*ratio));
+        canvas.style.cssText="display:block;width:100%;height:100%;";
+        render=page.render({canvasContext:canvas.getContext("2d"),viewport,transform:[ratio,0,0,ratio,0,0]});
+        pdfRender=render; await render.promise;
+        if(!active(token)||rev!==revision||!frame.isConnected) return;
+        box.append(canvas); rendered.set(n,canvas); canvas=null;
+        status.textContent="PDF prêt à consulter.";
+      } catch(error) {
+        if(active(token)&&rev===revision) {failed=true;status.textContent="Erreur PDF : "+error.message;}
       } finally {
-        busy = false;
-
-        if (page) {
-          try {
-            page.cleanup();
-          } catch {}
-        }
-
-        if (active(token)) {
-          buttons.forEach(b => {
-            b.disabled = false;
-          });
-
-          previous.disabled =
-            pageNumber <= 1;
-
-          next.disabled =
-            pageNumber >= pdf.numPages;
-        }
+        if(pdfRender===render) pdfRender=null;
+        if(canvas) {canvas.width=0;canvas.height=0;}
+        if(page) try{page.cleanup();}catch{}
+        running=false; if(!failed) schedule();
       }
     }
-
-    await draw();
+    controls.append(info,input,button("Aller",()=>jump(Number(input.value))),button("Ajuster",()=>resize(1)),button("Plein écran",()=>frame.requestFullscreen?.().catch(()=>alert("Plein écran indisponible."))));
+    area.append(controls,frame);
+    pages.forEach((_,i)=>size(i+1));
+    frame.addEventListener("scroll",schedule,{passive:true});
+    let pinch=null,lastTap=0,start=null;
+    const distance=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
+    frame.addEventListener("touchstart",e=>{
+      if(e.touches.length===2){pinch={distance:distance(e.touches),zoom};start=null;lastTap=0; if(e.cancelable)e.preventDefault();}
+      else if(e.touches.length===1) start={x:e.touches[0].clientX,y:e.touches[0].clientY};
+    },{passive:false});
+    frame.addEventListener("touchmove",e=>{
+      if(pinch&&e.touches.length===2){if(e.cancelable)e.preventDefault();resize(pinch.zoom*distance(e.touches)/Math.max(1,pinch.distance));}
+      else if(start&&e.touches.length===1&&Math.hypot(e.touches[0].clientX-start.x,e.touches[0].clientY-start.y)>12)start=null;
+    },{passive:false});
+    frame.addEventListener("touchend",e=>{
+      if(pinch){if(!e.touches.length)pinch=null;start=null;return;}
+      if(start&&!e.touches.length){const now=Date.now();if(now-lastTap<300){if(e.cancelable)e.preventDefault();resize(zoom>1?1:2);lastTap=0;}else lastTap=now;}start=null;
+    },{passive:false});
+    frame.addEventListener("touchcancel",()=>{pinch=null;start=null;lastTap=0;});
+    frame.addEventListener("dblclick",e=>{if(e.sourceCapabilities?.firesTouchEvents)return;resize(zoom>1?1:2);});
+    let lastWidth=frame.clientWidth;
+    const observer=new ResizeObserver(()=>{if(!active(token)||!frame.isConnected){observer.disconnect();return;} if(frame.clientWidth===lastWidth)return;lastWidth=frame.clientWidth;const n=locate();revision++;if(pdfRender)try{pdfRender.cancel();}catch{};for(const k of rendered.keys())discard(k);pages.forEach((_,i)=>size(i+1));jump(n);});
+    pdfObserver = observer;
+    observer.observe(frame);
+    jump(current);
   }
 
   // ==========================================
@@ -1576,7 +1423,7 @@
 
       if (extension === "pdf") {
         await renderPdf(
-          data, area, status, token
+          data, area, status, token, file.path
         );
 
       } else if (extension === "docx") {
