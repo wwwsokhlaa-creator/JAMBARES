@@ -1,4 +1,4 @@
-name: Verifier configuration Auth JAMBARE
+name: Activer telephone JAMBARE
 
 on:
   workflow_dispatch:
@@ -7,24 +7,33 @@ permissions:
   contents: read
 
 jobs:
-  check-auth:
+  enable-phone:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Verifier les parametres
+      - name: Activer inscription telephone
         env:
           TOKEN: ${{ secrets.SUPABASE_AUTH_CONFIG_TOKEN }}
           PROJECT_REF: bjntikycmkojgthouadz
         run: |
           set -euo pipefail
 
+          URL="https://api.supabase.com/v1/projects/${PROJECT_REF}/config/auth"
+
           curl --fail --silent --show-error \
-            "https://api.supabase.com/v1/projects/${PROJECT_REF}/config/auth" \
+            -X PATCH "$URL" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{"external_phone_enabled":true}' \
+            -o /dev/null
+
+          curl --fail --silent --show-error \
+            "$URL" \
             -H "Authorization: Bearer ${TOKEN}" |
-          jq '{
+          jq -e '{
             external_phone_enabled,
             sms_autoconfirm,
             external_email_enabled,
             mailer_autoconfirm,
             disable_signup
-          }'
+          } | select(.external_phone_enabled == true and .sms_autoconfirm == true)'
