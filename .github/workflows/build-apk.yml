@@ -82,15 +82,15 @@ jobs:
         run: |
           cat > capacitor.config.json <<'EOF'
           {
-  "appId": "sn.jambare.app",
-  "appName": "JAMBARE",
-  "webDir": "www",
-  "backgroundColor": "#071b10",
-  "android": {
-    "zoomEnabled": true,
-    "adjustMarginsForEdgeToEdge": "force"
-  }
-}
+            "appId": "sn.jambare.app",
+            "appName": "JAMBARE",
+            "webDir": "www",
+            "backgroundColor": "#071b10",
+            "android": {
+              "zoomEnabled": true,
+              "adjustMarginsForEdgeToEdge": "force"
+            }
+          }
           EOF
 
       - name: Creer le projet Android
