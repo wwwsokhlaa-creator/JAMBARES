@@ -97,6 +97,88 @@ jobs:
         run: |
           npx cap add android
           npx cap sync android
+      - name: Configurer clavier et export Android
+        run: |
+          python <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          def fix(m):
+              t = m.group(0)
+              t = re.sub(r'\s+android:windowSoftInputMode="[^"]*"', '', t)
+              return t[:-1] + ' android:windowSoftInputMode="adjustResize">'
+          s, n = re.subn(r'<activity\b[^>]*android:name="(?:\.MainActivity|sn\.jambare\.app\.MainActivity)"[^>]*>', fix, s)
+          assert n == 1, 'MainActivity introuvable'
+          p.write_text(s)
+          PY
+          DIR=android/app/src/main/java/sn/jambare/app
+          cat > "$DIR/MainActivity.java" <<'JAVA'
+          package sn.jambare.app;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+          public class MainActivity extends BridgeActivity {
+              @Override public void onCreate(Bundle state) {
+                  registerPlugin(JambareExport.class);
+                  super.onCreate(state);
+              }
+          }
+          JAVA
+          cat > "$DIR/JambareExport.java" <<'JAVA'
+          package sn.jambare.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import androidx.activity.result.ActivityResult;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import com.getcapacitor.annotation.ActivityCallback;
+          import java.io.*;
+          @CapacitorPlugin(name = "JambareExport")
+          public class JambareExport extends Plugin {
+              private File source(PluginCall call) throws IOException {
+                  String path = call.getString("path", "");
+                  File root = getContext().getCacheDir().getCanonicalFile();
+                  File f = new File(root, path).getCanonicalFile();
+                  if (!f.getPath().startsWith(root.getPath() + File.separator) || !f.isFile() || f.length() == 0) throw new IOException("Fichier temporaire invalide");
+                  return f;
+              }
+              @PluginMethod public void save(PluginCall call) {
+                  try {
+                      source(call);
+                      Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                      intent.setType("application/octet-stream");
+                      intent.putExtra(Intent.EXTRA_TITLE, call.getString("name", "document"));
+                      startActivityForResult(call, intent, "saved");
+                  } catch (Exception e) { call.reject("Impossible de choisir la destination", e); }
+              }
+              @ActivityCallback private void saved(PluginCall call, ActivityResult result) {
+                  if (call == null) return;
+                  if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+                      JSObject response = new JSObject(); response.put("cancelled", true); call.resolve(response); return;
+                  }
+                  Uri uri = result.getData().getData();
+                  new Thread(() -> {
+                      try {
+                          File f = source(call);
+                          long total = 0;
+                          try (InputStream in = new FileInputStream(f); OutputStream out = getContext().getContentResolver().openOutputStream(uri, "w")) {
+                              if (out == null) throw new IOException("Destination inaccessible");
+                              byte[] buffer = new byte[65536]; int n;
+                              while ((n = in.read(buffer)) != -1) { out.write(buffer, 0, n); total += n; }
+                              out.flush();
+                          }
+                          if (total != f.length()) throw new IOException("Copie incomplete");
+                          JSObject response = new JSObject(); response.put("bytes", total); call.resolve(response);
+                      } catch (Exception e) { call.reject("Enregistrement impossible", e); }
+                  }).start();
+              }
+          }
+          JAVA
 
       - name: Configurer la version
         run: |
