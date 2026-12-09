@@ -440,3 +440,108 @@ window.AKDUI = (() => {
     installPlansButton();
 
 })();
+/* JAMBARE - Adaptation au clavier Android */
+
+(() => {
+    "use strict";
+
+    const viewport = window.visualViewport;
+
+    let frame = 0;
+
+    function updateViewport() {
+
+        const panel =
+            document.getElementById("akd-panel");
+
+        if (!panel || panel.hidden) return;
+
+        const height = viewport
+            ? viewport.height
+            : window.innerHeight;
+
+        const top = viewport
+            ? viewport.offsetTop
+            : 0;
+
+        panel.style.setProperty(
+            "--akd-viewport-height",
+            Math.round(height) + "px"
+        );
+
+        panel.style.setProperty(
+            "--akd-viewport-top",
+            Math.round(top) + "px"
+        );
+    }
+
+    function scheduleUpdate() {
+
+        cancelAnimationFrame(frame);
+
+        frame = requestAnimationFrame(
+            updateViewport
+        );
+    }
+
+    window.addEventListener(
+        "resize",
+        scheduleUpdate
+    );
+
+    if (viewport) {
+
+        viewport.addEventListener(
+            "resize",
+            scheduleUpdate
+        );
+
+        viewport.addEventListener(
+            "scroll",
+            scheduleUpdate
+        );
+    }
+
+    document.addEventListener(
+        "focusin",
+        event => {
+
+            if (event.target.id === "akd-question") {
+
+                scheduleUpdate();
+
+                setTimeout(scheduleUpdate, 150);
+                setTimeout(scheduleUpdate, 350);
+                setTimeout(scheduleUpdate, 600);
+            }
+        }
+    );
+
+    document.addEventListener(
+        "focusout",
+        event => {
+
+            if (event.target.id === "akd-question") {
+
+                scheduleUpdate();
+
+                setTimeout(scheduleUpdate, 350);
+                setTimeout(scheduleUpdate, 600);
+            }
+        }
+    );
+
+    const observer = new MutationObserver(
+        scheduleUpdate
+    );
+
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["hidden"]
+    });
+
+    scheduleUpdate();
+
+})();
