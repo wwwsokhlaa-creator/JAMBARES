@@ -95,6 +95,18 @@ jobs:
 
       - name: Creer le projet Android
         run: |
+          cat >> www/akd.css <<'CSS'
+          html.jambare-ime #akd-panel {
+            height: min(var(--jambare-ime-height, 100dvh), var(--akd-viewport-height, 100dvh)) !important;
+            max-height: min(var(--jambare-ime-height, 100dvh), var(--akd-viewport-height, 100dvh)) !important;
+            top: 0 !important;
+          }
+          html.jambare-ime #akd-plans-btn,
+          html.jambare-ime #akd-panel .akd-notice { display: none !important; }
+          html.jambare-ime #akd-panel .akd-header { padding: 6px 10px; }
+          html.jambare-ime #akd-panel .akd-balance { padding: 5px 10px; }
+          html.jambare-ime #akd-panel .akd-composer { padding: 6px; }
+          CSS
           npx cap add android
           npx cap sync android
       - name: Configurer clavier et export Android
@@ -116,11 +128,45 @@ jobs:
           cat > "$DIR/MainActivity.java" <<'JAVA'
           package sn.jambare.app;
           import android.os.Bundle;
+          import android.graphics.Rect;
+          import android.view.WindowInsets;
+          import android.webkit.WebView;
           import com.getcapacitor.BridgeActivity;
           public class MainActivity extends BridgeActivity {
               @Override public void onCreate(Bundle state) {
                   registerPlugin(JambareExport.class);
                   super.onCreate(state);
+                  WebView web = getBridge().getWebView();
+                  web.post(new Runnable() {
+                      String last = "";
+                      @Override public void run() {
+                          if (isFinishing() || isDestroyed()) return;
+                          Rect visible = new Rect();
+                          web.getWindowVisibleDisplayFrame(visible);
+                          int[] location = new int[2];
+                          web.getLocationOnScreen(location);
+                          int bottom = visible.bottom;
+                          boolean keyboard = false;
+                          if (android.os.Build.VERSION.SDK_INT >= 30) {
+                              WindowInsets insets = web.getRootWindowInsets();
+                              if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
+                                  keyboard = true;
+                                  int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                                  int windowBottom = getWindowManager().getCurrentWindowMetrics().getBounds().bottom;
+                                  bottom = Math.min(bottom, windowBottom - ime);
+                              }
+                          }
+                          int pixels = Math.max(0, Math.min(web.getHeight(), bottom - location[1]));
+                          float scale = web.getScale();
+                          int height = Math.round(pixels / Math.max(scale, 0.1f));
+                          String value = keyboard && height > 0 ? height + "px" : "";
+                          if (!value.equals(last)) {
+                              last = value;
+                              web.evaluateJavascript("document.documentElement.style.setProperty('--jambare-ime-height','" + value + "');document.documentElement.classList.toggle('jambare-ime'," + keyboard + ");", null);
+                          }
+                          web.postDelayed(this, 200);
+                      }
+                  });
               }
           }
           JAVA
@@ -151,8 +197,19 @@ jobs:
                       source(call);
                       Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                       intent.addCategory(Intent.CATEGORY_OPENABLE);
-                      intent.setType("application/octet-stream");
-                      intent.putExtra(Intent.EXTRA_TITLE, call.getString("name", "document"));
+                      String name = call.getString("name", "document");
+                      int dot = name.lastIndexOf('.');
+                      String ext = dot >= 0 ? name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT) : "";
+                      String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                      if ("pdf".equals(ext)) {
+                          mime = "application/pdf";
+                          try (InputStream in = new FileInputStream(source(call))) {
+                              byte[] header = new byte[5];
+                              if (in.read(header) != 5 || !"%PDF-".equals(new String(header, java.nio.charset.StandardCharsets.US_ASCII))) throw new IOException("Contenu PDF invalide");
+                          }
+                      }
+                      intent.setType(mime != null ? mime : "application/octet-stream");
+                      intent.putExtra(Intent.EXTRA_TITLE, name);
                       startActivityForResult(call, intent, "saved");
                   } catch (Exception e) { call.reject("Impossible de choisir la destination", e); }
               }
@@ -173,6 +230,13 @@ jobs:
                               out.flush();
                           }
                           if (total != f.length()) throw new IOException("Copie incomplete");
+                          try (InputStream check = getContext().getContentResolver().openInputStream(uri)) {
+                              if (check == null) throw new IOException("Verification impossible");
+                              long verified = 0;
+                              byte[] buffer = new byte[65536]; int n;
+                              while ((n = check.read(buffer)) != -1) verified += n;
+                              if (verified != total) throw new IOException("Taille enregistree incorrecte");
+                          }
                           JSObject response = new JSObject(); response.put("bytes", total); call.resolve(response);
                       } catch (Exception e) { call.reject("Enregistrement impossible", e); }
                   }).start();
