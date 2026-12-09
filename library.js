@@ -340,6 +340,59 @@
   async function downloadFile(file) {
     await authorize();
 
+    const cap = window.Capacitor;
+
+    if (cap?.isNativePlatform?.() && cap.getPlatform() === "android") {
+      const fs = cap.Plugins?.Filesystem;
+      const transfer = cap.Plugins?.FileTransfer;
+      if (!fs || !transfer) {
+        throw new Error("Téléchargement Android indisponible. Mettez JAMBARE à jour.");
+      }
+
+      const name = displayName(file.name)
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+        .replace(/^\.+/, "_") || "document";
+      const path = "JAMBARE/" + Date.now() + "-" + name;
+      const notice = el("div");
+      notice.setAttribute("role", "status");
+      notice.style.cssText = "position:fixed;top:20%;left:10%;right:10%;z-index:2147483647;background:#14291f;color:white;padding:16px;border-radius:12px;text-align:center;pointer-events:none";
+      notice.textContent = "Préparation du téléchargement…";
+      document.body.append(notice);
+      let listener;
+      let started = false;
+      try {
+        const signed = await storage().createSignedUrl(file.path, 600);
+        if (signed.error || !signed.data?.signedUrl) {
+          throw new Error("Accès au document refusé ou indisponible.");
+        }
+        try {
+          await fs.mkdir({path: "JAMBARE", directory: "DOCUMENTS", recursive: true});
+        } catch (_) {
+          const folder = await fs.stat({path: "JAMBARE", directory: "DOCUMENTS"});
+          if (folder.type !== "directory") throw new Error("Dossier inaccessible.");
+        }
+        const target = await fs.getUri({path, directory: "DOCUMENTS"});
+        listener = await transfer.addListener("progress", event => {
+          if (event.url && event.url !== signed.data.signedUrl) return;
+          notice.textContent = event.contentLength > 0
+            ? "Téléchargement : " + Math.min(100, Math.round(event.bytes / event.contentLength * 100)) + "%"
+            : "Téléchargement en cours…";
+        });
+        started = true;
+        await transfer.downloadFile({url: signed.data.signedUrl, path: target.uri, progress: true});
+        alert("Document enregistré dans Documents/JAMBARE :\n" + path.split("/").pop());
+      } catch (_) {
+        if (started) {
+          try { await fs.deleteFile({path, directory: "DOCUMENTS"}); } catch (_) {}
+        }
+        throw new Error("Téléchargement impossible. Vérifiez la connexion et l’espace disponible.");
+      } finally {
+        if (listener) { try { await listener.remove(); } catch (_) {} }
+        notice.remove();
+      }
+      return;
+    }
+
     const { data, error } =
       await storage().download(file.path);
 
