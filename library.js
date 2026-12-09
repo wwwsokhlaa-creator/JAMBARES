@@ -345,7 +345,8 @@
     if (cap?.isNativePlatform?.() && cap.getPlatform() === "android") {
       const fs = cap.Plugins?.Filesystem;
       const transfer = cap.Plugins?.FileTransfer;
-      if (!fs || !transfer) {
+      const exporter = cap.Plugins?.JambareExport;
+      if (!fs || !transfer || !exporter) {
         throw new Error("Téléchargement Android indisponible. Mettez JAMBARE à jour.");
       }
 
@@ -366,12 +367,12 @@
           throw new Error("Accès au document refusé ou indisponible.");
         }
         try {
-          await fs.mkdir({path: "JAMBARE", directory: "DOCUMENTS", recursive: true});
+          await fs.mkdir({path: "JAMBARE", directory: "CACHE", recursive: true});
         } catch (_) {
-          const folder = await fs.stat({path: "JAMBARE", directory: "DOCUMENTS"});
+          const folder = await fs.stat({path: "JAMBARE", directory: "CACHE"});
           if (folder.type !== "directory") throw new Error("Dossier inaccessible.");
         }
-        const target = await fs.getUri({path, directory: "DOCUMENTS"});
+        const target = await fs.getUri({path, directory: "CACHE"});
         listener = await transfer.addListener("progress", event => {
           if (event.url && event.url !== signed.data.signedUrl) return;
           notice.textContent = event.contentLength > 0
@@ -380,13 +381,19 @@
         });
         started = true;
         await transfer.downloadFile({url: signed.data.signedUrl, path: target.uri, progress: true});
-        alert("Document enregistré dans Documents/JAMBARE :\n" + path.split("/").pop());
-      } catch (_) {
-        if (started) {
-          try { await fs.deleteFile({path, directory: "DOCUMENTS"}); } catch (_) {}
+        const info = await fs.stat({path, directory: "CACHE"});
+        if (!info.size) throw new Error("Fichier vide");
+        notice.textContent = "Choisissez le dossier de destination…";
+        const saved = await exporter.save({path, name});
+        if (!saved.cancelled) {
+          if (saved.bytes !== info.size) throw new Error("Copie incomplète");
+          notice.textContent = "Téléchargement terminé : 100 %";
+          alert("Document enregistré : " + name);
         }
+      } catch (_) {
         throw new Error("Téléchargement impossible. Vérifiez la connexion et l’espace disponible.");
       } finally {
+        if (started) { try { await fs.deleteFile({path, directory: "CACHE"}); } catch (_) {} }
         if (listener) { try { await listener.remove(); } catch (_) {} }
         notice.remove();
       }
