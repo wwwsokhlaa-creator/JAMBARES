@@ -75,7 +75,7 @@ jobs:
       - name: Installer Capacitor
         run: |
           npm init -y
-          npm install --save-exact @capacitor/core@7 @capacitor/android@7
+          npm install --save-exact @capacitor/core@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/file-transfer@1
           npm install --save-dev --save-exact @capacitor/cli@7
 
       - name: Configurer JAMBARE Android
